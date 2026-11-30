@@ -8,7 +8,7 @@ Leaving the office overnight? Set this when you leave, to see if anyone is enter
 
 Have a child? This is a great nanny cam on the go, if you're traveling with a kid and a laptop.
 
-Are you hot? Check you're not being raped, by leaving this on in your room or wherever you sleep/party.
+Staying somewhere you don't fully trust? Leave this on in your room or wherever you sleep, so you can check afterward whether anyone came in while you were out or asleep.
 
 In a hotel? Leave this on when you're out and have the do not disturb sign on, if nobody comes in it will just be the video of you leaving and coming back. Extra 4 seconds, super simple.
 
