@@ -23,14 +23,23 @@ fi
 mkdir -p "$ACTOOL_DIR" "$BIN_DIR" "$MAS_DIR"
 
 echo "=== [1/5] Generating Icons & Compiling Asset Catalog ==="
-swift "$ROOT_DIR/scripts/generate_icon.swift" "$ROOT_DIR"
-xcrun actool \
-  --compile "$ACTOOL_DIR" \
-  --platform macosx \
-  --minimum-deployment-target 13.0 \
-  --app-icon AppIcon \
-  --output-partial-info-plist "$ACTOOL_DIR/partial-info.plist" \
-  "$ROOT_DIR/Resources/Assets.xcassets" >/dev/null
+if xcrun --find actool >/dev/null 2>&1; then
+  swift "$ROOT_DIR/scripts/generate_icon.swift" "$ROOT_DIR"
+  xcrun actool \
+    --compile "$ACTOOL_DIR" \
+    --platform macosx \
+    --minimum-deployment-target 13.0 \
+    --app-icon AppIcon \
+    --output-partial-info-plist "$ACTOOL_DIR/partial-info.plist" \
+    "$ROOT_DIR/Resources/Assets.xcassets" >/dev/null
+  cp "$ACTOOL_DIR/Assets.car" "$ROOT_DIR/Resources/Assets.car"
+elif [ -f "$ROOT_DIR/Resources/Assets.car" ]; then
+  echo "actool unavailable (CLT-only environment); using verified Resources/Assets.car"
+  cp "$ROOT_DIR/Resources/Assets.car" "$ACTOOL_DIR/Assets.car"
+else
+  echo "ERROR: Neither xcrun actool nor Resources/Assets.car is available." >&2
+  exit 1
+fi
 
 SDK_PATH="$(xcrun --sdk macosx --show-sdk-path)"
 SOURCES=(
@@ -89,7 +98,7 @@ rm -rf "$MAS_APP" "$MAS_PKG"
 mkdir -p "$MAS_APP/Contents/MacOS" "$MAS_APP/Contents/Resources"
 cp "$MAS_DIR/MaxWatch-mas" "$MAS_APP/Contents/MacOS/MaxWatch"
 cp "$ROOT_DIR/Resources/Info.plist" "$MAS_APP/Contents/Info.plist"
-/usr/libexec/PlistBuddy -c "Set :NSHumanReadableCopyright 'Copyright © 2026 C60 LLC'" "$MAS_APP/Contents/Info.plist"
+/usr/libexec/PlistBuddy -c "Set :NSHumanReadableCopyright '2026 C60 LLC'" "$MAS_APP/Contents/Info.plist"
 cp "$ACTOOL_DIR/Assets.car" "$MAS_APP/Contents/Resources/Assets.car"
 cp "$ROOT_DIR/Resources/AppIcon.icns" "$MAS_APP/Contents/Resources/AppIcon.icns"
 cp "$PROFILE_PATH" "$MAS_APP/Contents/embedded.provisionprofile"
@@ -112,7 +121,7 @@ codesign --force --timestamp \
 codesign --verify --deep --strict --verbose=2 "$MAS_APP"
 codesign -d --entitlements :- "$MAS_APP"
 
-echo "=== [5/5] Running 12-Stage Self-Test on MAS Binary & Building Signed PKG ==="
+echo "=== [5/5] Running 13-Stage Self-Test on MAS Binary & Building Signed PKG ==="
 "$MAS_DIR/MaxWatch-mas" --selftest "$BUILD_DIR/selftest_mas_tmp"
 rm -rf "$BUILD_DIR/selftest_mas_tmp"
 

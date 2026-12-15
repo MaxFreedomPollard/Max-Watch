@@ -398,14 +398,11 @@ final class AppController: NSObject,
         RunLoop.main.add(timer, forMode: .common)
         self.uiTimer = timer
 
-        window.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        bringMainWindowToFront()
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if !flag {
-            window.makeKeyAndOrderFront(nil)
-        }
+        bringMainWindowToFront()
         return true
     }
 
@@ -418,6 +415,22 @@ final class AppController: NSObject,
         if vault.isUnlocked {
             lockVaultImmediately(keepCurrentStageIfCamera: false)
         }
+    }
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        guard sender === window else { return true }
+        if isTerminatingApp {
+            return true
+        }
+        if vault.isUnlocked {
+            lockVaultImmediately(keepCurrentStageIfCamera: false)
+        }
+        if sender.styleMask.contains(.fullScreen) {
+            // Allow native full-screen Space to exit cleanly; isReleasedWhenClosed is false so window stays alive.
+            return true
+        }
+        sender.orderOut(nil)
+        return false
     }
 
     func windowWillClose(_ notification: Notification) {
@@ -516,10 +529,13 @@ final class AppController: NSObject,
         let appItem = NSMenuItem()
         mainMenu.addItem(appItem)
         let appMenu = NSMenu()
-        appMenu.addItem(withTitle: "About Max Watch", action: #selector(showAboutPanel), keyEquivalent: "")
+        let aboutMenuItem = appMenu.addItem(withTitle: "About Max Watch", action: #selector(showAboutPanel), keyEquivalent: "")
+        aboutMenuItem.target = self
         appMenu.addItem(.separator())
-        appMenu.addItem(withTitle: "Set or Change Vault Password...", action: #selector(changePasswordClicked), keyEquivalent: ",")
-        appMenu.addItem(withTitle: "Lock Video Vault", action: #selector(lockVaultAction), keyEquivalent: "l")
+        let setPassMenuItem = appMenu.addItem(withTitle: "Set or Change Vault Password...", action: #selector(changePasswordClicked), keyEquivalent: ",")
+        setPassMenuItem.target = self
+        let lockVaultMenuItem = appMenu.addItem(withTitle: "Lock Video Vault", action: #selector(lockVaultAction), keyEquivalent: "l")
+        lockVaultMenuItem.target = self
         appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "Hide Max Watch", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         let hideOthers = appMenu.addItem(withTitle: "Hide Others", action: #selector(NSApplication.hideOtherApplications(_:)), keyEquivalent: "h")
@@ -533,24 +549,37 @@ final class AppController: NSObject,
         let fileItem = NSMenuItem()
         mainMenu.addItem(fileItem)
         let fileMenu = NSMenu(title: "File")
-        fileMenu.addItem(withTitle: "Show Main Window", action: #selector(showMainWindowAction), keyEquivalent: "0")
-        fileMenu.addItem(withTitle: "Start or Stop Motion Detection", action: #selector(toggleArmedClicked), keyEquivalent: "r")
+        let showMainMenuItem = fileMenu.addItem(withTitle: "Show Main Window", action: #selector(showMainWindowAction), keyEquivalent: "0")
+        showMainMenuItem.target = self
+        let toggleArmMenuItem = fileMenu.addItem(withTitle: "Start or Stop Motion Detection", action: #selector(toggleArmedClicked), keyEquivalent: "r")
+        toggleArmMenuItem.target = self
         let recAudioMenuItem = fileMenu.addItem(withTitle: "Record Microphone Audio", action: #selector(toggleRecordAudioMenuAction), keyEquivalent: "A")
+        recAudioMenuItem.target = self
         recAudioMenuItem.state = isAudioRecordingEnabled ? .on : .off
         self.menuRecordAudioItem = recAudioMenuItem
 
         let wakeSoundMenuItem = fileMenu.addItem(withTitle: "Also Wake on Sound (Additive to Motion)", action: #selector(toggleWakeOnSoundMenuAction), keyEquivalent: "W")
+        wakeSoundMenuItem.target = self
         wakeSoundMenuItem.state = isWakeOnSoundEnabled ? .on : .off
         self.menuWakeOnSoundItem = wakeSoundMenuItem
 
-        let maxBrightMenuItem = fileMenu.addItem(withTitle: "Max Brightness When Locked (Night Light)", action: #selector(toggleMaxBrightnessLockedMenuAction), keyEquivalent: "B")
+        #if MAC_APP_STORE
+        let maxBrightMenuTitle = "Keep Display Awake When Locked"
+        #else
+        let maxBrightMenuTitle = "Max Brightness When Locked (Night Light)"
+        #endif
+        let maxBrightMenuItem = fileMenu.addItem(withTitle: maxBrightMenuTitle, action: #selector(toggleMaxBrightnessLockedMenuAction), keyEquivalent: "B")
+        maxBrightMenuItem.target = self
         maxBrightMenuItem.state = isMaxBrightnessWhenLockedEnabled ? .on : .off
         self.menuMaxBrightnessLockedItem = maxBrightMenuItem
 
         fileMenu.addItem(.separator())
-        fileMenu.addItem(withTitle: "Save & Next (to Chosen Folder)", action: #selector(saveAndNextClicked), keyEquivalent: "s")
-        fileMenu.addItem(withTitle: "Choose Save & Next Folder...", action: #selector(chooseSaveFolderClicked), keyEquivalent: "S")
-        fileMenu.addItem(withTitle: "Save Current Clip As MP4...", action: #selector(exportCurrentClipClicked), keyEquivalent: "e")
+        let saveNextMenuItem = fileMenu.addItem(withTitle: "Save & Next (to Chosen Folder)", action: #selector(saveAndNextClicked), keyEquivalent: "s")
+        saveNextMenuItem.target = self
+        let chooseFolderMenuItem = fileMenu.addItem(withTitle: "Choose Save & Next Folder...", action: #selector(chooseSaveFolderClicked), keyEquivalent: "S")
+        chooseFolderMenuItem.target = self
+        let exportClipMenuItem = fileMenu.addItem(withTitle: "Save Current Clip As MP4...", action: #selector(exportCurrentClipClicked), keyEquivalent: "e")
+        exportClipMenuItem.target = self
         fileMenu.addItem(.separator())
         fileMenu.addItem(withTitle: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
         fileItem.submenu = fileMenu
@@ -572,19 +601,29 @@ final class AppController: NSObject,
         let playItem = NSMenuItem()
         mainMenu.addItem(playItem)
         let playMenu = NSMenu(title: "Playback")
-        playMenu.addItem(withTitle: "Play All Vault Clips", action: #selector(playAllClicked), keyEquivalent: "p")
+        let playAllMenuItem = playMenu.addItem(withTitle: "Play All Vault Clips", action: #selector(playAllClicked), keyEquivalent: "p")
+        playAllMenuItem.target = self
         let pauseItem = playMenu.addItem(withTitle: "Play / Pause", action: #selector(togglePlayPauseClicked), keyEquivalent: " ")
+        pauseItem.target = self
         pauseItem.keyEquivalentModifierMask = []
         playMenu.addItem(.separator())
-        playMenu.addItem(withTitle: "Normal Speed (1x)", action: #selector(selectSpeed1x), keyEquivalent: "1")
-        playMenu.addItem(withTitle: "Fast Speed (4x)", action: #selector(selectSpeed4x), keyEquivalent: "2")
-        playMenu.addItem(withTitle: "Super Fast Speed (12x)", action: #selector(selectSpeed12x), keyEquivalent: "3")
-        playMenu.addItem(withTitle: "Toggle Playback Audio", action: #selector(togglePlayerMuteClicked), keyEquivalent: "M")
+        let speed1MenuItem = playMenu.addItem(withTitle: "Normal Speed (1x)", action: #selector(selectSpeed1x), keyEquivalent: "1")
+        speed1MenuItem.target = self
+        let speed4MenuItem = playMenu.addItem(withTitle: "Fast Speed (4x)", action: #selector(selectSpeed4x), keyEquivalent: "2")
+        speed4MenuItem.target = self
+        let speed12MenuItem = playMenu.addItem(withTitle: "Super Fast Speed (12x)", action: #selector(selectSpeed12x), keyEquivalent: "3")
+        speed12MenuItem.target = self
+        let muteMenuItem = playMenu.addItem(withTitle: "Toggle Playback Audio", action: #selector(togglePlayerMuteClicked), keyEquivalent: "M")
+        muteMenuItem.target = self
         playMenu.addItem(.separator())
-        playMenu.addItem(withTitle: "Previous Clip", action: #selector(prevClipClicked), keyEquivalent: "[")
-        playMenu.addItem(withTitle: "Next Clip", action: #selector(nextClipClicked), keyEquivalent: "]")
-        playMenu.addItem(withTitle: "Save & Next", action: #selector(saveAndNextClicked), keyEquivalent: "")
+        let prevMenuItem = playMenu.addItem(withTitle: "Previous Clip", action: #selector(prevClipClicked), keyEquivalent: "[")
+        prevMenuItem.target = self
+        let nextMenuItem = playMenu.addItem(withTitle: "Next Clip", action: #selector(nextClipClicked), keyEquivalent: "]")
+        nextMenuItem.target = self
+        let playSaveNextItem = playMenu.addItem(withTitle: "Save & Next", action: #selector(saveAndNextClicked), keyEquivalent: "")
+        playSaveNextItem.target = self
         let delItem = playMenu.addItem(withTitle: "Delete & Next", action: #selector(deleteAndNextClicked), keyEquivalent: String(UnicodeScalar(NSBackspaceCharacter)!))
+        delItem.target = self
         delItem.keyEquivalentModifierMask = [.command]
         playItem.submenu = playMenu
 
@@ -618,7 +657,12 @@ final class AppController: NSObject,
         let statusWakeItem = menu.addItem(withTitle: "Also Wake on Sound", action: #selector(toggleWakeOnSoundMenuAction), keyEquivalent: "")
         statusWakeItem.state = isWakeOnSoundEnabled ? .on : .off
         self.statusMenuWakeOnSoundItem = statusWakeItem
-        let statusBrightItem = menu.addItem(withTitle: "Max Brightness When Locked", action: #selector(toggleMaxBrightnessLockedMenuAction), keyEquivalent: "")
+        #if MAC_APP_STORE
+        let statusBrightTitle = "Keep Display Awake When Locked"
+        #else
+        let statusBrightTitle = "Max Brightness When Locked"
+        #endif
+        let statusBrightItem = menu.addItem(withTitle: statusBrightTitle, action: #selector(toggleMaxBrightnessLockedMenuAction), keyEquivalent: "")
         statusBrightItem.state = isMaxBrightnessWhenLockedEnabled ? .on : .off
         self.statusMenuMaxBrightnessLockedItem = statusBrightItem
         menu.addItem(.separator())
@@ -672,6 +716,7 @@ final class AppController: NSObject,
             backing: .buffered,
             defer: false
         )
+        window.isReleasedWhenClosed = false
         window.title = "Max Watch - Offline Motion Security & Encrypted Video Vault"
         window.minSize = NSSize(width: 1150, height: 680)
         window.backgroundColor = NSColor(calibratedRed: 0.05, green: 0.06, blue: 0.09, alpha: 1.0)
@@ -1788,7 +1833,7 @@ final class AppController: NSObject,
         } else {
             soundSensitivityReadoutLabel?.textColor = NSColor(calibratedWhite: 0.66, alpha: 1.0)
             soundSensitivityReadoutLabel?.stringValue = String(
-                format: "Off — Motion-only (drag/check for “%@” %.0f dB)",
+                format: "Off - Motion-only (drag/check for \"%@\" %.0f dB)",
                 cp.title,
                 db
             )
@@ -2424,7 +2469,11 @@ final class AppController: NSObject,
     private func updateHeaderStatusTexts() {
         let lockBadge = vault.isUnlocked ? "VAULT UNLOCKED" : "VAULT LOCKED"
         let wakeModeSummary = (isWakeOnSoundEnabled && isAudioRecordingEnabled) ? "MOTION + SOUND" : "MOTION"
+        #if MAC_APP_STORE
+        let nightNote = isMaxBrightnessWhenLockedEnabled ? " • ☀ Display Awake When Locked Ready" : ""
+        #else
         let nightNote = isMaxBrightnessWhenLockedEnabled ? " • ☀ Locked 100% Night Light Ready" : ""
+        #endif
 
         if lowDiskWarningActive {
             statusPillLabel.stringValue = "⚠ LOW DISK SPACE (<200 MB)"
@@ -2584,8 +2633,7 @@ final class AppController: NSObject,
     // MARK: - Password Sheets (Create / Unlock / Change / Reset)
 
     private func presentCreatePasswordSheet(reason: String, unlockAfterCreate: Bool, completion: @escaping (Bool) -> Void) {
-        window.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        bringMainWindowToFront()
 
         let alert = NSAlert()
         alert.alertStyle = .informational
@@ -2639,8 +2687,7 @@ final class AppController: NSObject,
     }
 
     private func presentUnlockPasswordSheet(prompt: String, completion: @escaping (Bool) -> Void) {
-        window.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        bringMainWindowToFront()
 
         let alert = NSAlert()
         alert.alertStyle = .informational
@@ -2673,6 +2720,7 @@ final class AppController: NSObject,
     }
 
     @objc private func changePasswordClicked() {
+        bringMainWindowToFront()
         if !vault.isInitialized {
             presentCreatePasswordSheet(
                 reason: "Create a Vault Password to protect your saved clips and Play All.",
@@ -2723,6 +2771,7 @@ final class AppController: NSObject,
     }
 
     private func confirmDestructiveVaultReset() {
+        bringMainWindowToFront()
         let warn = NSAlert()
         warn.alertStyle = .critical
         warn.messageText = "Erase Encrypted Vault & Start Fresh?"
@@ -2738,6 +2787,7 @@ final class AppController: NSObject,
     }
 
     private func showSimpleError(_ msg: String, after: @escaping () -> Void) {
+        bringMainWindowToFront()
         let a = NSAlert()
         a.alertStyle = .warning
         a.messageText = msg
@@ -2746,6 +2796,7 @@ final class AppController: NSObject,
     }
 
     private func showSimpleInfo(_ title: String, detail: String) {
+        bringMainWindowToFront()
         let a = NSAlert()
         a.alertStyle = .informational
         a.messageText = title
@@ -2779,8 +2830,7 @@ final class AppController: NSObject,
     }
 
     @objc private func playAllClicked() {
-        window.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        bringMainWindowToFront()
 
         let proceedUnlocked = { [weak self] in
             guard let self = self else { return }
@@ -2892,23 +2942,16 @@ final class AppController: NSObject,
     private func applyPlaybackSpeedAndPlay() {
         guard let item = player.currentItem else { return }
         item.audioTimePitchAlgorithm = .varispeed
-        player.isMuted = isPlayerAudioMuted
-        // Keep crisp audio at 1x and 4x; mute audio track at 12x so CoreAudio never clamps video rate!
-        for track in item.tracks where track.assetTrack?.mediaType == .audio {
-            track.isEnabled = (selectedPlaybackSpeed <= 4.0) && !isPlayerAudioMuted
-        }
+        // Keep all AVPlayerItemTracks enabled (disabling audio tracks on fragmented MP4 stalls 12x
+        // playback at 0:00 on macOS 27) and mute via AVPlayer.isMuted above 4x or when user mutes.
+        player.isMuted = isPlayerAudioMuted || (selectedPlaybackSpeed > 4.0)
         player.playImmediately(atRate: selectedPlaybackSpeed)
     }
 
     @objc private func togglePlayerMuteClicked() {
         lastVaultInteractionAt = Date()
         isPlayerAudioMuted.toggle()
-        player.isMuted = isPlayerAudioMuted
-        if let item = player.currentItem {
-            for track in item.tracks where track.assetTrack?.mediaType == .audio {
-                track.isEnabled = (selectedPlaybackSpeed <= 4.0) && !isPlayerAudioMuted
-            }
-        }
+        player.isMuted = isPlayerAudioMuted || (selectedPlaybackSpeed > 4.0)
         playerAudioToggleButton?.title = isPlayerAudioMuted ? "🔇 Audio: OFF" : "🔊 Audio: ON"
         playerAudioToggleButton?.contentTintColor = isPlayerAudioMuted ? .systemOrange : .systemTeal
     }
@@ -3053,6 +3096,7 @@ final class AppController: NSObject,
     }
 
     private func promptForSaveFolder(completion: @escaping (URL?) -> Void) {
+        bringMainWindowToFront()
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
@@ -3176,6 +3220,7 @@ final class AppController: NSObject,
     }
 
     @objc private func exportCurrentClipClicked() {
+        bringMainWindowToFront()
         lastVaultInteractionAt = Date()
         guard vault.isUnlocked, currentClipIndex >= 0, currentClipIndex < unlockedClips.count else {
             showSimpleInfo("Select an Unlocked Clip First", detail: "Unlock the vault and select a clip to export a decrypted MP4 copy.")
@@ -3265,9 +3310,50 @@ final class AppController: NSObject,
         setStageMode(playerMode: false)
     }
 
+    func bringMainWindowToFront() {
+        if window == nil {
+            buildMainWindow()
+        }
+        let presentNow = { [weak self] in
+            guard let self = self, let win = self.window else { return }
+            if NSApp.isHidden {
+                NSApp.unhide(nil)
+            }
+            if win.isMiniaturized {
+                win.deminiaturize(nil)
+            }
+            NSRunningApplication.current.activate(options: [.activateAllWindows, .activateIgnoringOtherApps])
+            NSApp.activate(ignoringOtherApps: true)
+            win.makeKeyAndOrderFront(nil)
+            win.orderFrontRegardless()
+        }
+        presentNow()
+        // Re-assert activation on the next main runloop turn once NSMenu tracking finishes unwinding
+        DispatchQueue.main.async {
+            presentNow()
+        }
+    }
+
+    internal var statusBarMenuForTesting: NSMenu? { statusItem?.menu }
+
+    internal func buildUIForLifecycleTesting() {
+        buildMainMenu()
+        buildStatusBarItem()
+        buildMainWindow()
+        window.setFrameOrigin(NSPoint(x: -5000, y: -5000))
+        refreshVaultUIState()
+    }
+
+    internal func teardownUIForLifecycleTesting() {
+        if let item = statusItem {
+            NSStatusBar.system.removeStatusItem(item)
+            statusItem = nil
+        }
+        window?.orderOut(nil)
+    }
+
     @objc private func showMainWindowAction() {
-        window.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        bringMainWindowToFront()
     }
 
     @objc private func openPrivacySettingsClicked() {
@@ -3277,16 +3363,26 @@ final class AppController: NSObject,
     }
 
     @objc private func showAboutPanel() {
+        NSRunningApplication.current.activate(options: [.activateAllWindows, .activateIgnoringOtherApps])
+        NSApp.activate(ignoringOtherApps: true)
+        #if MAC_APP_STORE
+        let platformIntro = "A free, 100% offline, encrypted motion & sound security camera & video vault for Mac - gifted to the community by Max Freedom Pollard."
+        let lockedDisplayBullet = "• Default-ON Keep Display Awake When Locked (keeps the display awake while armed & screen-locked for dark-room visibility)"
+        #else
+        let platformIntro = "A free, 100% offline, encrypted motion & sound security camera & video vault for Mac and Windows - gifted to the community by Max Freedom Pollard."
+        let lockedDisplayBullet = "• Default-ON Max Brightness When Locked (100% night-light illumination when armed & screen-locked in dark rooms)"
+        #endif
+
         let alert = NSAlert()
         alert.alertStyle = .informational
         alert.icon = NSApp.applicationIconImage
         alert.messageText = "Max Watch (v1.4.0)"
         alert.informativeText = """
-        A free, 100% offline, encrypted motion & sound security camera & video vault for Mac and Windows - gifted to the community by Max Freedom Pollard.
+        \(platformIntro)
 
         • Zero network access (sandboxed offline at the macOS kernel level)
         • Additive "Also Wake on Sound?" with interactive pop-up sound-level checkpoints ("Normal Talking Voice", whispers, footsteps, knocks)
-        • Default-ON Max Brightness When Locked (100% night-light illumination when armed & screen-locked in dark rooms)
+        \(lockedDisplayBullet)
         • 1.25-second RAM Pre-Roll captures the moment right before motion or sound triggers
         • Vault stays strictly locked while arming & saving clips against room tampering
         • Unambiguous international computer-time stamp on every clip

@@ -1,4 +1,4 @@
-name: macOS Universal Build & 12-Stage Verification
+name: macOS Universal Build & 13-Stage Verification
 
 on:
   push:
@@ -30,7 +30,7 @@ jobs:
           done
           echo "Entitlements audit passed: 100% offline sandbox verified."
 
-      - name: Build Universal (arm64 + x86_64) App & Run 12-Stage SelfTest
+      - name: Build Universal (arm64 + x86_64) App & Run 13-Stage SelfTest
         run: |
           chmod +x ./scripts/build_universal.sh
           ./scripts/build_universal.sh

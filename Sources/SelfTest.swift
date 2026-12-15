@@ -1,3 +1,4 @@
+import AppKit
 import AVFoundation
 import CoreMedia
 import CoreVideo
@@ -18,7 +19,7 @@ enum MaxWatchSelfTest {
             let vaultDir = rootDir.appendingPathComponent("TestVault", isDirectory: true)
             try? FileManager.default.removeItem(at: vaultDir)
 
-            print("[1/12] Initializing AES-256-GCM + Curve25519 Vault (verifying starts LOCKED)...")
+            print("[1/13] Initializing AES-256-GCM + Curve25519 Vault (verifying starts LOCKED)...")
             let vault = VaultManager(customVaultDirectory: vaultDir)
             try vault.initializeVault(password: "chill-max-watch-2026")
             try check(vault.isInitialized && !vault.isUnlocked, "Vault must remain LOCKED immediately after initialization")
@@ -33,7 +34,7 @@ enum MaxWatchSelfTest {
             try check(rejectedWrongPassword, "Wrong password must be rejected")
             try check(!vault.isUnlocked, "Vault must still be locked after wrong password")
 
-            print("[2/12] Recording Clip #1 while Vault is LOCKED, then simulating HARD POWER CUT...")
+            print("[2/13] Recording Clip #1 while Vault is LOCKED, then simulating HARD POWER CUT...")
             let powerCutURL = try recordSyntheticClip(
                 vault: vault,
                 durationSeconds: 3.8,
@@ -41,7 +42,7 @@ enum MaxWatchSelfTest {
             )
             try check(!vault.isUnlocked, "Vault must stay LOCKED while saving Clip #1")
 
-            print("[3/12] Recording Clip #2 while Vault is LOCKED, then flushing cleanly (Exit-Safe)...")
+            print("[3/13] Recording Clip #2 while Vault is LOCKED, then flushing cleanly (Exit-Safe)...")
             let cleanExitURL = try recordSyntheticClip(
                 vault: vault,
                 durationSeconds: 3.4,
@@ -66,7 +67,7 @@ enum MaxWatchSelfTest {
             }
             try check(blockedWhileLocked, "Opening clip reader must fail while vault is locked")
 
-            print("[4/12] Unlocking Vault and verifying Power-Cut Clip recovery + Clean-Exit Clip...")
+            print("[4/13] Unlocking Vault and verifying Power-Cut Clip recovery + Clean-Exit Clip...")
             try vault.unlock(password: "chill-max-watch-2026")
             try check(vault.isUnlocked, "Vault should unlock with valid password")
 
@@ -81,11 +82,11 @@ enum MaxWatchSelfTest {
             try check(cleanReader.header.cleanlyFinalized, "Clean-exit clip should be marked cleanly finalized")
             try check(cleanReader.mediaFragmentCount >= 3, "Clean-exit clip must have >= 3 media segments (got \(cleanReader.mediaFragmentCount))")
 
-            print("[5/12] Verifying zero-disk-plaintext RAM playback at 1x, 4x, and 12x speeds + fast ball seeking...")
+            print("[5/13] Verifying zero-disk-plaintext RAM playback at 1x, 4x, and 12x speeds + fast ball seeking...")
             try verifyPlaybackAndSpeeds(reader: powerCutReader, label: "PowerCutRecoveredClip")
             try verifyPlaybackAndSpeeds(reader: cleanReader, label: "CleanExitClip")
 
-            print("[6/12] Verifying Save & Next MP4 export to external chosen folder...")
+            print("[6/13] Verifying Save & Next MP4 export to external chosen folder...")
             let externalSaveDir = rootDir.appendingPathComponent("ExternalUserChosenFolder", isDirectory: true)
             try FileManager.default.createDirectory(at: externalSaveDir, withIntermediateDirectories: true)
             let exportedMP4 = try vault.exportClipToDirectory(clipURL: cleanExitURL, directoryURL: externalSaveDir)
@@ -93,7 +94,7 @@ enum MaxWatchSelfTest {
             let exportedSize = (exportedAttrs[.size] as? NSNumber)?.int64Value ?? 0
             try check(exportedSize > 10_000, "Exported MP4 should be non-empty (got \(exportedSize) bytes)")
 
-            print("[7/12] Verifying O(1) Vault Password Change & re-unlock...")
+            print("[7/13] Verifying O(1) Vault Password Change & re-unlock...")
             try vault.changePassword(currentPassword: "chill-max-watch-2026", newPassword: "new-vault-password-99")
             vault.lock()
             var oldPassRejected = false
@@ -108,12 +109,12 @@ enum MaxWatchSelfTest {
             try check(postRotateReader.totalPlaintextLength == cleanReader.totalPlaintextLength,
                       "Existing encrypted clips must remain readable after password change")
 
-            print("[8/12] Verifying instant Delete & Next secure wipe...")
+            print("[8/13] Verifying instant Delete & Next secure wipe...")
             try vault.secureDeleteClip(url: powerCutURL)
             try check(!FileManager.default.fileExists(atPath: powerCutURL.path), "Deleted clip must be removed")
             try check(vault.listSummaries().count == 1, "Remaining clip count should be 1")
 
-            print("[9/12] Verifying unambiguous international bottom-left timestamp & pixel burn-in...")
+            print("[9/13] Verifying unambiguous international bottom-left timestamp & pixel burn-in...")
             let testDate = Date(timeIntervalSince1970: 1_794_720_934) // Nov 2026
             let tsFull = ClipTimestampFormatter.format(testDate)
             let tsCompact = ClipTimestampFormatter.formatCompact(testDate)
@@ -126,7 +127,7 @@ enum MaxWatchSelfTest {
                       "Timestamp must spell out month word unambiguously (got '\(tsFull)')")
             try verifyBottomLeftPixelStamp(date: testDate)
 
-            print("[10/12] Verifying Audio OFF (Video-Only, hasAudio=false) recording & 1x/4x/12x playback...")
+            print("[10/13] Verifying Audio OFF (Video-Only, hasAudio=false) recording & 1x/4x/12x playback...")
             vault.lock()
             let videoOnlyURL = try recordSyntheticClip(
                 vault: vault,
@@ -143,15 +144,18 @@ enum MaxWatchSelfTest {
             let voReader = try vault.openClipReader(url: videoOnlyURL)
             try verifyPlaybackAndSpeeds(reader: voReader, label: "AudioOffVideoOnlyClip")
 
-            print("[11/12] Verifying SoundDetector checkpoints ('Normal Talking Voice') & 85Hz HPF acoustic wake...")
+            print("[11/13] Verifying SoundDetector checkpoints ('Normal Talking Voice') & 85Hz HPF acoustic wake...")
             try verifySoundDetectorAndCheckpoints()
 
-            print("[12/12] Verifying Default-ON Max Brightness When Locked boost/restore & Night Motion Floor...")
+            print("[12/13] Verifying Default-ON Max Brightness When Locked boost/restore & Night Motion Floor...")
             try verifyLockedBrightnessAndNightVision()
+
+            print("[13/13] Verifying Window Close, Menu Bar 'Open Max Watch', Dock Reopen & MAS Labels...")
+            try verifyWindowReopenAndMenuLifecycle(in: rootDir)
 
             vault.lock()
             try? FileManager.default.removeItem(at: rootDir)
-            print("ALL 12 MAX WATCH SELF-TESTS PASSED 100%.")
+            print("ALL 13 MAX WATCH SELF-TESTS PASSED 100%.")
             return 0
         } catch {
             fputs("SELF-TEST FAILED: \(error.localizedDescription)\n", stderr)
@@ -285,10 +289,8 @@ enum MaxWatchSelfTest {
                 RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.01))
             }
 
-            // Disable audio tracks above 4x so CoreAudio never clamps 12x visual rate
-            for track in item.tracks where track.assetTrack?.mediaType == .audio {
-                track.isEnabled = (speed <= 4.0)
-            }
+            // Keep audio tracks enabled (disabling tracks on fMP4 stalls 12x on macOS 27); mute via AVPlayer.isMuted
+            player.isMuted = true
             player.playImmediately(atRate: speed)
             let playDeadline = Date().addingTimeInterval(1.2)
             var pos = 0.0
@@ -494,6 +496,90 @@ enum MaxWatchSelfTest {
         mgr.setArmedPreventingIdleSleep(false)
         try check(abs(mockBackend.currentBrightness - 0.34) < 0.001,
                   "Disarming must restore original brightness 0.34")
+    }
+
+    private static func verifyWindowReopenAndMenuLifecycle(in rootDir: URL) throws {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.accessory)
+
+        let lifecycleVaultDir = rootDir.appendingPathComponent("LifecycleVault", isDirectory: true)
+        let controller = AppController(customVaultDirectory: lifecycleVaultDir)
+        try controller.vault.initializeVault(password: "reopen-test-2026")
+        controller.buildUIForLifecycleTesting()
+        defer {
+            controller.teardownUIForLifecycleTesting()
+        }
+
+        try check(controller.window != nil, "Main window must be constructed")
+        try check(controller.window.isReleasedWhenClosed == false,
+                  "Main window MUST have isReleasedWhenClosed == false so closing never deallocates it")
+        try check(controller.applicationShouldTerminateAfterLastWindowClosed(app) == false,
+                  "App must stay running in menu bar when last window closes")
+
+        weak var weakWindow: NSWindow? = controller.window
+        controller.window.orderFront(nil)
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+        try check(controller.window.isVisible, "Main window should be visible after initial orderFront")
+
+        guard let statusMenu = controller.statusBarMenuForTesting else {
+            throw VaultError.ioFailure("Status bar menu was not initialized")
+        }
+        guard let openItem = statusMenu.items.first(where: { $0.title == "Open Max Watch" }) else {
+            throw VaultError.ioFailure("Status bar menu missing 'Open Max Watch' item")
+        }
+        try check(openItem.target === controller, "'Open Max Watch' target must be AppController")
+        guard let openAction = openItem.action else {
+            throw VaultError.ioFailure("'Open Max Watch' action must be non-nil")
+        }
+
+        guard let fileMenu = app.mainMenu?.item(withTitle: "File")?.submenu ?? app.mainMenu?.items.dropFirst().first?.submenu else {
+            throw VaultError.ioFailure("File menu was not initialized")
+        }
+        guard let showMainItem = fileMenu.items.first(where: { $0.title == "Show Main Window" }) else {
+            throw VaultError.ioFailure("File menu missing 'Show Main Window' item")
+        }
+        try check(showMainItem.target === controller, "'Show Main Window' target must be AppController")
+
+        #if MAC_APP_STORE
+        try check(statusMenu.items.contains(where: { $0.title == "Keep Display Awake When Locked" }),
+                  "MAS status bar menu must use 'Keep Display Awake When Locked'")
+        try check(!statusMenu.items.contains(where: { $0.title.contains("Max Brightness") }),
+                  "MAS status bar menu must not promise 'Max Brightness'")
+        try check(fileMenu.items.contains(where: { $0.title == "Keep Display Awake When Locked" }),
+                  "MAS File menu must use 'Keep Display Awake When Locked'")
+        try check(!fileMenu.items.contains(where: { $0.title.contains("Max Brightness") }),
+                  "MAS File menu must not promise 'Max Brightness'")
+        #endif
+
+        // Test 3 consecutive close (performClose) -> 'Open Max Watch' reopen cycles
+        for cycle in 1...3 {
+            try controller.vault.unlock(password: "reopen-test-2026")
+            try check(controller.vault.isUnlocked, "Vault should be unlocked before close cycle \(cycle)")
+
+            controller.window.performClose(nil)
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.08))
+
+            try check(weakWindow != nil, "Window must NOT be deallocated on performClose cycle \(cycle)")
+            try check(!controller.window.isVisible, "Window must be hidden after performClose cycle \(cycle)")
+            try check(!controller.vault.isUnlocked, "Vault must auto-lock when main window closes (cycle \(cycle))")
+
+            _ = controller.perform(openAction)
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.08))
+
+            try check(weakWindow === controller.window, "Reopened window must remain exact same instance (cycle \(cycle))")
+            try check(controller.window.isVisible, "'Open Max Watch' must reopen main window (cycle \(cycle))")
+        }
+
+        // Test direct window.close() (e.g. full-screen Space exit) + Dock icon reopen (applicationShouldHandleReopen)
+        controller.window.close()
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.12))
+        try check(weakWindow != nil, "Window must NOT be deallocated after direct close()")
+        try check(!controller.window.isVisible, "Window must be non-visible after direct close()")
+
+        let reopenHandled = controller.applicationShouldHandleReopen(app, hasVisibleWindows: false)
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.08))
+        try check(reopenHandled, "applicationShouldHandleReopen must return true")
+        try check(controller.window.isVisible, "Dock reopen must restore window after direct close()")
     }
 }
 

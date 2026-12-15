@@ -29,7 +29,7 @@
 		<string>MacOSX</string>
 	</array>
 	<key>CFBundleVersion</key>
-	<string>5</string>
+	<string>6</string>
 	<key>DTCompiler</key>
 	<string>com.apple.compilers.llvm.clang.1_0</string>
 	<key>DTPlatformBuild</key>
@@ -57,7 +57,7 @@
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>NSHumanReadableCopyright</key>
-	<string>Free gift to the community by Max Freedom Pollard. 100% Offline.</string>
+	<string>2026 C60 LLC</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Max Watch uses your Mac microphone locally for optional sound-wake detection and to record clear audio alongside encrypted clips.</string>
 	<key>NSPrincipalClass</key>
