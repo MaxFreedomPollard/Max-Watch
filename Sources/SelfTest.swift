@@ -19,7 +19,7 @@ enum MaxWatchSelfTest {
             let vaultDir = rootDir.appendingPathComponent("TestVault", isDirectory: true)
             try? FileManager.default.removeItem(at: vaultDir)
 
-            print("[1/18] Initializing AES-256-GCM + Curve25519 Vault (verifying starts LOCKED)...")
+            print("[1/19] Initializing AES-256-GCM + Curve25519 Vault (verifying starts LOCKED)...")
             let vault = VaultManager(customVaultDirectory: vaultDir)
             try vault.initializeVault(password: "chill-max-watch-2026")
             try check(vault.isInitialized && !vault.isUnlocked, "Vault must remain LOCKED immediately after initialization")
@@ -34,7 +34,7 @@ enum MaxWatchSelfTest {
             try check(rejectedWrongPassword, "Wrong password must be rejected")
             try check(!vault.isUnlocked, "Vault must still be locked after wrong password")
 
-            print("[2/18] Recording Clip #1 while Vault is LOCKED, then simulating HARD POWER CUT...")
+            print("[2/19] Recording Clip #1 while Vault is LOCKED, then simulating HARD POWER CUT...")
             let powerCutURL = try recordSyntheticClip(
                 vault: vault,
                 durationSeconds: 3.8,
@@ -42,7 +42,7 @@ enum MaxWatchSelfTest {
             )
             try check(!vault.isUnlocked, "Vault must stay LOCKED while saving Clip #1")
 
-            print("[3/18] Recording Clip #2 while Vault is LOCKED, then flushing cleanly (Exit-Safe)...")
+            print("[3/19] Recording Clip #2 while Vault is LOCKED, then flushing cleanly (Exit-Safe)...")
             let cleanExitURL = try recordSyntheticClip(
                 vault: vault,
                 durationSeconds: 3.4,
@@ -67,7 +67,7 @@ enum MaxWatchSelfTest {
             }
             try check(blockedWhileLocked, "Opening clip reader must fail while vault is locked")
 
-            print("[4/18] Unlocking Vault and verifying Power-Cut Clip recovery + Clean-Exit Clip...")
+            print("[4/19] Unlocking Vault and verifying Power-Cut Clip recovery + Clean-Exit Clip...")
             try vault.unlock(password: "chill-max-watch-2026")
             try check(vault.isUnlocked, "Vault should unlock with valid password")
 
@@ -82,11 +82,11 @@ enum MaxWatchSelfTest {
             try check(cleanReader.header.cleanlyFinalized, "Clean-exit clip should be marked cleanly finalized")
             try check(cleanReader.mediaFragmentCount >= 3, "Clean-exit clip must have >= 3 media segments (got \(cleanReader.mediaFragmentCount))")
 
-            print("[5/18] Verifying zero-disk-plaintext RAM playback at 1x, 4x, and 12x speeds + fast ball seeking...")
+            print("[5/19] Verifying zero-disk-plaintext RAM playback at 1x, 4x, and 12x speeds + fast ball seeking...")
             try verifyPlaybackAndSpeeds(reader: powerCutReader, label: "PowerCutRecoveredClip")
             try verifyPlaybackAndSpeeds(reader: cleanReader, label: "CleanExitClip")
 
-            print("[6/18] Verifying Save & Next MP4 export (including inside-vault block & byte verification)...")
+            print("[6/19] Verifying Save & Next MP4 export (including inside-vault block & byte verification)...")
             let externalSaveDir = rootDir.appendingPathComponent("ExternalUserChosenFolder", isDirectory: true)
             try FileManager.default.createDirectory(at: externalSaveDir, withIntermediateDirectories: true)
             var blockedInsideVaultExport = false
@@ -102,7 +102,7 @@ enum MaxWatchSelfTest {
             try check(exportedSize == cleanReader.totalPlaintextLength && exportedSize > 10_000,
                       "Exported MP4 size (\(exportedSize)) must match exact plaintext length (\(cleanReader.totalPlaintextLength))")
 
-            print("[7/18] Verifying O(1) Vault Password Change & re-unlock...")
+            print("[7/19] Verifying O(1) Vault Password Change & re-unlock...")
             try vault.changePassword(currentPassword: "chill-max-watch-2026", newPassword: "new-vault-password-99")
             vault.lock()
             var oldPassRejected = false
@@ -117,12 +117,12 @@ enum MaxWatchSelfTest {
             try check(postRotateReader.totalPlaintextLength == cleanReader.totalPlaintextLength,
                       "Existing encrypted clips must remain readable after password change")
 
-            print("[8/18] Verifying instant Delete & Next secure wipe...")
+            print("[8/19] Verifying instant Delete & Next secure wipe...")
             try vault.secureDeleteClip(url: powerCutURL)
             try check(!FileManager.default.fileExists(atPath: powerCutURL.path), "Deleted clip must be removed")
             try check(vault.listSummaries().count == 1, "Remaining clip count should be 1")
 
-            print("[9/18] Verifying unambiguous international bottom-left timestamp & pixel burn-in...")
+            print("[9/19] Verifying unambiguous international bottom-left timestamp & pixel burn-in...")
             let testDate = Date(timeIntervalSince1970: 1_794_720_934) // Nov 2026
             let tsFull = ClipTimestampFormatter.format(testDate)
             let tsCompact = ClipTimestampFormatter.formatCompact(testDate)
@@ -135,7 +135,7 @@ enum MaxWatchSelfTest {
                       "Timestamp must spell out month word unambiguously (got '\(tsFull)')")
             try verifyBottomLeftPixelStamp(date: testDate)
 
-            print("[10/18] Verifying Audio OFF (Video-Only, hasAudio=false) recording & 1x/4x/12x playback...")
+            print("[10/19] Verifying Audio OFF (Video-Only, hasAudio=false) recording & 1x/4x/12x playback...")
             vault.lock()
             let videoOnlyURL = try recordSyntheticClip(
                 vault: vault,
@@ -152,33 +152,36 @@ enum MaxWatchSelfTest {
             let voReader = try vault.openClipReader(url: videoOnlyURL)
             try verifyPlaybackAndSpeeds(reader: voReader, label: "AudioOffVideoOnlyClip")
 
-            print("[11/18] Verifying SoundDetector checkpoints ('Normal Talking Voice') & 85Hz HPF acoustic wake...")
+            print("[11/19] Verifying SoundDetector checkpoints ('Normal Talking Voice') & 85Hz HPF acoustic wake...")
             try verifySoundDetectorAndCheckpoints()
 
-            print("[12/18] Verifying Default-ON Max Brightness When Locked boost/restore & Night Motion Floor...")
+            print("[12/19] Verifying Default-ON Max Brightness When Locked boost/restore & Night Motion Floor...")
             try verifyLockedBrightnessAndNightVision()
 
-            print("[13/18] Verifying Window Close, Menu Bar 'Open Max Watch', Dock Reopen & MAS Labels...")
+            print("[13/19] Verifying Window Close, Menu Bar 'Open Max Watch', Dock Reopen & MAS Labels...")
             try verifyWindowReopenAndMenuLifecycle(in: rootDir)
 
-            print("[14/18] Verifying Audio Clock-Skew Recovery, Watchdog Non-Starvation & Dead-Mic Detection...")
+            print("[14/19] Verifying Audio Clock-Skew Recovery, Watchdog Non-Starvation & Dead-Mic Detection...")
             try verifyAudioClockSkewAndDeadMicDetection(in: rootDir, vault: vault, externalDir: externalSaveDir)
 
-            print("[15/18] Verifying Verified Save-and-Delete-from-Vault Workflow...")
+            print("[15/19] Verifying Verified Save-and-Delete-from-Vault Workflow...")
             try verifySaveAndDeleteFromVault(vault: vault, externalDir: externalSaveDir)
 
-            print("[16/18] Verifying Optional 'Delete Oldest When Full' Ring-Buffer Pruning (Works While Locked)...")
+            print("[16/19] Verifying Optional 'Delete Oldest When Full' Ring-Buffer Pruning (Works While Locked)...")
             try verifyAutoPruneOldestClips(in: rootDir)
 
-            print("[17/18] Verifying 1-Second Silent Hover Tooltip State Machine & Default Settings...")
+            print("[17/19] Verifying 1-Second Silent Hover Tooltip State Machine & Default Settings...")
             try verifyDelayedHoverTooltipAndDefaults(in: rootDir)
 
-            print("[18/18] Verifying O(1) Cleanly-Finalized Clip Listing & Power-Cut Scan Consistency...")
+            print("[18/19] Verifying O(1) Cleanly-Finalized Clip Listing & Power-Cut Scan Consistency...")
             try verifyFastClipListing(vault: vault)
+
+            print("[19/19] Verifying Detached Async Stop-Finalize Survival Across Multi-Clip Recordings...")
+            try verifyDetachedAsyncFinalizeMultiClip(in: rootDir)
 
             vault.lock()
             try? FileManager.default.removeItem(at: rootDir)
-            print("ALL 18 MAX WATCH SELF-TESTS PASSED 100%.")
+            print("ALL 19 MAX WATCH SELF-TESTS PASSED 100%.")
             return 0
         } catch {
             fputs("SELF-TEST FAILED: \(error.localizedDescription)\n", stderr)
@@ -789,6 +792,84 @@ enum MaxWatchSelfTest {
             try check(s.estimatedDurationSeconds > 0.1, "Cleanly finalized clip must report valid duration from O(1) fast scan")
             try check(s.validChunkCount >= 2, "Cleanly finalized clip must validate init + first media chunk")
         }
+    }
+
+    private static func verifyDetachedAsyncFinalizeMultiClip(in rootDir: URL) throws {
+        // Reproduces AppController.stopCurrentRecordingClip() dropping its ONLY strong reference
+        // (`activeSegmentWriter = nil`) immediately after calling `active.stopAndFinalize { ... }`!
+        let multiDir = rootDir.appendingPathComponent("DetachedMultiClipVault", isDirectory: true)
+        try? FileManager.default.removeItem(at: multiDir)
+        let v = VaultManager(customVaultDirectory: multiDir)
+        try v.initializeVault(password: "multi-clip-test-1234")
+        try check(!v.isUnlocked, "DetachedMultiClipVault must start locked")
+
+        var finalizingSet: Set<URL> = []
+        let durations: [Double] = [0.6, 1.5, 1.5]
+        var recordedURLs: [URL] = []
+
+        for clipIdx in 0..<durations.count {
+            let dur = durations[clipIdx]
+            let fps = 30
+            let totalFrames = Int((dur * Double(fps)).rounded())
+            let sem = DispatchSemaphore(value: 0)
+            var callbackFired = false
+            var callbackErr: Error?
+            var clipURL: URL!
+
+            do {
+                let cw = try v.createClipWriter(width: 640, height: 360, hasAudio: true)
+                var detachedWriter: VaultSegmentWriter? = try VaultSegmentWriter(
+                    clipWriter: cw,
+                    width: 640,
+                    height: 360,
+                    hasAudio: true
+                )
+                clipURL = detachedWriter!.fileURL
+                recordedURLs.append(clipURL)
+                finalizingSet.insert(clipURL.standardizedFileURL)
+
+                for f in 0..<totalFrames {
+                    let t = Double(f) / Double(fps)
+                    let pts = CMTime(value: CMTimeValue(f), timescale: CMTimeScale(fps))
+                    if let vBuf = makeSyntheticVideoBuffer(width: 640, height: 360, frameIndex: f + clipIdx * 10, pts: pts) {
+                        detachedWriter?.appendVideoSampleBuffer(vBuf)
+                    }
+                    if f % 3 == 0,
+                       let aBuf = makeTonePCMSampleBuffer(startTime: CMTime(seconds: t, preferredTimescale: 48_000), durationSeconds: 0.10) {
+                        detachedWriter?.appendAudioSampleBuffer(aBuf)
+                    }
+                    RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.010))
+                }
+
+                // Trigger stopAndFinalize and IMMEDIATELY drop the caller's only strong reference!
+                let active = detachedWriter!
+                detachedWriter = nil
+                active.stopAndFinalize { finishedURL, _, err in
+                    finalizingSet.remove(finishedURL.standardizedFileURL)
+                    callbackErr = err
+                    callbackFired = true
+                    sem.signal()
+                }
+            }
+
+            let waitRes = sem.wait(timeout: .now() + 5.0)
+            try check(waitRes == .success && callbackFired,
+                      "Detached stopAndFinalize completion MUST fire even after caller drops strong reference (clip #\(clipIdx + 1))")
+            try check(callbackErr == nil,
+                      "Detached stopAndFinalize failed on clip #\(clipIdx + 1): \(callbackErr?.localizedDescription ?? "")")
+            try check(finalizingSet.isEmpty, "finalizingSet must be empty immediately after clip #\(clipIdx + 1) finishes")
+        }
+
+        // Immediately unlock and list ALL 3 clips without any app restart!
+        try v.unlock(password: "multi-clip-test-1234")
+        let summaries = v.listSummaries(excludeActiveURLs: finalizingSet)
+        try check(summaries.count == 3, "Expected all 3 multi-clip recordings immediately available (got \(summaries.count))")
+        for (i, s) in summaries.enumerated() {
+            try check(s.cleanlyFinalized, "Clip #\(i + 1) must be cleanly finalized (cleanlyFinalized == true)")
+            let rdr = try v.openClipReader(url: s.url)
+            try check(rdr.mediaFragmentCount >= 1, "Clip #\(i + 1) must contain >= 1 playable encrypted media fragment")
+        }
+        v.lock()
     }
 }
 

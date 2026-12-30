@@ -936,6 +936,14 @@ final class VaultManager {
     }
 
     func listSummaries(excludeActiveURL: URL? = nil) -> [EncryptedClipSummary] {
+        var excluded: Set<URL> = []
+        if let active = excludeActiveURL {
+            excluded.insert(active.standardizedFileURL)
+        }
+        return listSummaries(excludeActiveURLs: excluded)
+    }
+
+    func listSummaries(excludeActiveURLs: Set<URL>) -> [EncryptedClipSummary] {
         guard let urls = try? FileManager.default.contentsOfDirectory(
             at: clipsDirectoryURL,
             includingPropertiesForKeys: [.fileSizeKey, .creationDateKey],
@@ -944,9 +952,10 @@ final class VaultManager {
             return []
         }
 
+        let excludedPaths = Set(excludeActiveURLs.map { $0.standardizedFileURL.path })
         var results: [EncryptedClipSummary] = []
         for url in urls where url.pathExtension.lowercased() == "mwvault" {
-            if let active = excludeActiveURL, url.standardizedFileURL == active.standardizedFileURL {
+            if excludedPaths.contains(url.standardizedFileURL.path) {
                 continue
             }
             let fd = url.path.withCString { Darwin.open($0, O_RDONLY | O_CLOEXEC) }

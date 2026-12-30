@@ -243,7 +243,8 @@ final class CoreAudioMicMonitor {
     private var deviceListenersInstalled = false
     private let callbackQueue = DispatchQueue.main
 
-    var onHardwareStateChanged: (() -> Void)?
+    var onMicPropertyChanged: (() -> Void)?
+    var onInputDeviceChanged: (() -> Void)?
 
     private var defaultDeviceBlock: AudioObjectPropertyListenerBlock?
     private var muteListenerBlock: AudioObjectPropertyListenerBlock?
@@ -258,7 +259,7 @@ final class CoreAudioMicMonitor {
         stopMonitoring()
 
         let defBlock: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
-            self?.onHardwareStateChanged?()
+            self?.onInputDeviceChanged?()
         }
         defaultDeviceBlock = defBlock
         var defAddr = AudioObjectPropertyAddress(
@@ -279,13 +280,13 @@ final class CoreAudioMicMonitor {
         observedDeviceID = devID
 
         let mBlock: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
-            self?.onHardwareStateChanged?()
+            self?.onMicPropertyChanged?()
         }
         let vBlock: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
-            self?.onHardwareStateChanged?()
+            self?.onMicPropertyChanged?()
         }
         let aBlock: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
-            self?.onHardwareStateChanged?()
+            self?.onInputDeviceChanged?()
         }
         muteListenerBlock = mBlock
         volumeListenerBlock = vBlock

@@ -86,6 +86,6 @@ cp "$ROOT_DIR/Resources/AppIcon.icns" "$DEV_APP/Contents/Resources/AppIcon.icns"
 printf "APPL????" > "$DEV_APP/Contents/PkgInfo"
 xattr -cr "$DEV_APP"
 
-echo "=== [4/4] Running 18-Stage Automated Verification Suite ==="
+echo "=== [4/4] Running 19-Stage Automated Verification Suite ==="
 "$DEV_APP/Contents/MacOS/MaxWatch" --selftest "$BUILD_DIR/selftest_tmp"
 echo "Build & Self-Test Complete: $DEV_APP"

@@ -306,6 +306,9 @@ final class VaultSegmentWriter: NSObject, AVAssetWriterDelegate {
     private var sessionStarted = false
     private var hasAppendedVideoFrame = false
     private var isFinishing = false
+    private var isFinalized = false
+    private var finalizationResult: (URL, Double, Error?)?
+    private var pendingFinishCompletions: [(URL, Double, Error?) -> Void] = []
     private var firstVideoPTS: CMTime = .invalid
     private var audioClockBase: CMTime = .invalid
     private var latestVideoRelativePTS: CMTime = .zero
@@ -836,25 +839,46 @@ final class VaultSegmentWriter: NSObject, AVAssetWriterDelegate {
     }
 
     /// Flushes remaining sub-second frames, encrypts & fsyncs the tail fragment, and seals the clip header.
+    /// Strongly retains `self` until `AVAssetWriter.finishWriting` and `clipWriter.finalizeAndClose` complete
+    /// so detaching `activeSegmentWriter = nil` on Stop never deallocates the writer mid-finalization!
     func stopAndFinalize(completion: @escaping (URL, Double, Error?) -> Void) {
-        writerQueue.async { [weak self] in
-            guard let self = self else { return }
+        writerQueue.async {
+            if self.isFinalized, let res = self.finalizationResult {
+                completion(res.0, res.1, res.2)
+                return
+            }
+            self.pendingFinishCompletions.append(completion)
             if self.isFinishing {
-                completion(self.clipWriter.fileURL, 0, nil)
                 return
             }
             self.isFinishing = true
 
+            let finishAll: (URL, Double, Error?) -> Void = { url, dur, err in
+                self.isFinalized = true
+                self.finalizationResult = (url, dur, err)
+                let callbacks = self.pendingFinishCompletions
+                self.pendingFinishCompletions.removeAll()
+                for cb in callbacks {
+                    cb(url, dur, err)
+                }
+            }
+
             guard let writer = self.assetWriter else {
                 try? self.clipWriter.finalizeAndClose(durationSeconds: 0, cleanlyFinalized: false)
-                completion(self.clipWriter.fileURL, 0, self.writerError)
+                if self.clipWriter.writtenChunkCount == 0 {
+                    try? FileManager.default.removeItem(at: self.clipWriter.fileURL)
+                }
+                finishAll(self.clipWriter.fileURL, 0, self.writerError)
                 return
             }
 
-            if !self.sessionStarted || writer.status != .writing {
+            if !self.sessionStarted || !self.hasAppendedVideoFrame || writer.status != .writing {
                 writer.cancelWriting()
                 try? self.clipWriter.finalizeAndClose(durationSeconds: 0, cleanlyFinalized: false)
-                completion(self.clipWriter.fileURL, 0, self.writerError)
+                if self.clipWriter.writtenChunkCount == 0 {
+                    try? FileManager.default.removeItem(at: self.clipWriter.fileURL)
+                }
+                finishAll(self.clipWriter.fileURL, 0, self.writerError)
                 return
             }
 
@@ -871,15 +895,17 @@ final class VaultSegmentWriter: NSObject, AVAssetWriterDelegate {
             self.videoInput?.markAsFinished()
 
             let finalDur = max(0.1, CMTimeGetSeconds(self.latestVideoRelativePTS) + (1.0 / 30.0))
-            writer.finishWriting { [weak self] in
-                guard let self = self else { return }
+            writer.finishWriting {
                 self.writerQueue.async {
                     let wErr = writer.error ?? self.writerError
                     do {
                         try self.clipWriter.finalizeAndClose(durationSeconds: finalDur, cleanlyFinalized: wErr == nil)
-                        completion(self.clipWriter.fileURL, finalDur, wErr)
+                        if self.clipWriter.writtenChunkCount == 0 {
+                            try? FileManager.default.removeItem(at: self.clipWriter.fileURL)
+                        }
+                        finishAll(self.clipWriter.fileURL, finalDur, wErr)
                     } catch {
-                        completion(self.clipWriter.fileURL, finalDur, error)
+                        finishAll(self.clipWriter.fileURL, finalDur, error)
                     }
                 }
             }

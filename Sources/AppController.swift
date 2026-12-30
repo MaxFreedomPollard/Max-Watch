@@ -249,6 +249,8 @@ final class AppController: NSObject,
     private var isArmed: Bool = false
     private var isRecordingClip: Bool = false
     private var activeRecordingClipURL: URL?
+    private var finalizingClipURLs: Set<URL> = []
+    private var postFinalizationWaiters: [() -> Void] = []
     private var clipTriggeredByMotion: Bool = false
     private var clipTriggeredBySound: Bool = false
     private var recordingStartedAt: Date?
@@ -620,11 +622,15 @@ final class AppController: NSObject,
             }
         )
 
-        coreAudioMicMonitor.onHardwareStateChanged = { [weak self] in
+        coreAudioMicMonitor.onMicPropertyChanged = { [weak self] in
+            guard let self = self, !self.isTerminatingApp else { return }
+            self.refreshMicHealthStatus()
+        }
+        coreAudioMicMonitor.onInputDeviceChanged = { [weak self] in
             guard let self = self, !self.isTerminatingApp else { return }
             self.refreshMicHealthStatus()
             if !self.isRecordingClip && self.isAudioRecordingEnabled {
-                scheduleRecovery("coreAudioChanged", false)
+                scheduleRecovery("coreAudioDeviceChanged", false)
             }
         }
     }
@@ -2607,6 +2613,7 @@ final class AppController: NSObject,
         if let activeRec = activeRecordingClipURL {
             urls.append(activeRec)
         }
+        urls.append(contentsOf: finalizingClipURLs)
         if let playingURL = activeClipReader?.fileURL {
             urls.append(playingURL)
         }
@@ -2709,6 +2716,7 @@ final class AppController: NSObject,
                 self.activeSegmentWriter = segWriter
             }
             refreshStatusBarIcon()
+            refreshVaultUIState()
             updateHeaderStatusTexts()
         } catch {
             lastRecordingErrorText = "Vault recording error: \(error.localizedDescription)"
@@ -2716,12 +2724,36 @@ final class AppController: NSObject,
         }
     }
 
+    private func drainPostFinalizationWaitersIfIdle() {
+        guard finalizingClipURLs.isEmpty, !postFinalizationWaiters.isEmpty else { return }
+        let waiters = postFinalizationWaiters
+        postFinalizationWaiters.removeAll()
+        for cb in waiters {
+            cb()
+        }
+    }
+
     private func stopCurrentRecordingClip(completion: (() -> Void)? = nil) {
-        guard isRecordingClip else {
-            completion?()
+        if !isRecordingClip {
+            if !finalizingClipURLs.isEmpty {
+                if let cb = completion {
+                    postFinalizationWaiters.append(cb)
+                }
+            } else {
+                completion?()
+            }
             return
         }
+
+        let stoppingURL = activeRecordingClipURL?.standardizedFileURL
         isRecordingClip = false
+        activeRecordingClipURL = nil
+        if let u = stoppingURL {
+            finalizingClipURLs.insert(u)
+        }
+        if let cb = completion {
+            postFinalizationWaiters.append(cb)
+        }
         clipTriggeredByMotion = false
         clipTriggeredBySound = false
         recordingStartedAt = nil
@@ -2739,24 +2771,30 @@ final class AppController: NSObject,
             self.activeSegmentWriter = nil
             guard let active = writer else {
                 DispatchQueue.main.async {
-                    self.activeRecordingClipURL = nil
-                    completion?()
+                    if let u = stoppingURL {
+                        self.finalizingClipURLs.remove(u)
+                    }
+                    self.refreshVaultUIState()
+                    self.drainPostFinalizationWaitersIfIdle()
                 }
                 return
             }
-            active.stopAndFinalize { [weak self] _, _, _ in
+            active.stopAndFinalize { [weak self] finishedURL, _, _ in
                 DispatchQueue.main.async {
                     guard let self = self else { return }
-                    self.activeRecordingClipURL = nil
+                    self.finalizingClipURLs.remove(finishedURL.standardizedFileURL)
+                    if let u = stoppingURL {
+                        self.finalizingClipURLs.remove(u)
+                    }
                     if !self.isInPlayerMode && self.vault.isUnlocked {
                         self.vault.lock()
                     }
-                    if self.needsSessionRefreshAfterClip {
+                    if self.needsSessionRefreshAfterClip && !self.isRecordingClip {
                         self.needsSessionRefreshAfterClip = false
                         self.reapplyCurrentDeviceSelection()
                     }
                     self.refreshVaultUIState()
-                    completion?()
+                    self.drainPostFinalizationWaitersIfIdle()
                 }
             }
         }
@@ -3004,8 +3042,11 @@ final class AppController: NSObject,
             unlockedClips = []
             clipsTableView.reloadData()
         } else {
-            let activeURL = activeRecordingClipURL
-            unlockedClips = vault.listSummaries(excludeActiveURL: activeURL)
+            var excluded = finalizingClipURLs
+            if let activeURL = activeRecordingClipURL {
+                excluded.insert(activeURL.standardizedFileURL)
+            }
+            unlockedClips = vault.listSummaries(excludeActiveURLs: excluded)
             let count = unlockedClips.count
             vaultLockButton.title = "🔓 Lock Vault"
             playAllTopButton.title = "▶ Play All (\(count))"
@@ -3258,8 +3299,8 @@ final class AppController: NSObject,
 
         let proceedUnlocked = { [weak self] in
             guard let self = self else { return }
-            // If currently recording a clip and user presses Play All, seal current clip first so it's included!
-            if self.isRecordingClip {
+            // If currently recording or finalizing a clip when Play All is pressed, wait for clean seal first!
+            if self.isRecordingClip || !self.finalizingClipURLs.isEmpty {
                 self.stopCurrentRecordingClip { [weak self] in
                     self?.startPlayAllUnlockedSequence()
                 }

@@ -29,7 +29,7 @@ if ! gh auth status >/dev/null 2>&1; then
   gh auth login -h github.com -p https -w
 fi
 
-echo "=== [Step 1/4] Building Universal (arm64 + x86_64) Max Watch ${VERSION} & Running 18-Stage Self-Test ==="
+echo "=== [Step 1/4] Building Universal (arm64 + x86_64) Max Watch ${VERSION} & Running 19-Stage Self-Test ==="
 chmod +x "$ROOT_DIR/scripts/build_universal.sh" "$ROOT_DIR/scripts/package_developer_id.sh"
 "$ROOT_DIR/scripts/build_universal.sh"
 
