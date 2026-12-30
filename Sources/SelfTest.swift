@@ -19,7 +19,7 @@ enum MaxWatchSelfTest {
             let vaultDir = rootDir.appendingPathComponent("TestVault", isDirectory: true)
             try? FileManager.default.removeItem(at: vaultDir)
 
-            print("[1/19] Initializing AES-256-GCM + Curve25519 Vault (verifying starts LOCKED)...")
+            print("[1/20] Initializing AES-256-GCM + Curve25519 Vault (verifying starts LOCKED)...")
             let vault = VaultManager(customVaultDirectory: vaultDir)
             try vault.initializeVault(password: "chill-max-watch-2026")
             try check(vault.isInitialized && !vault.isUnlocked, "Vault must remain LOCKED immediately after initialization")
@@ -34,7 +34,7 @@ enum MaxWatchSelfTest {
             try check(rejectedWrongPassword, "Wrong password must be rejected")
             try check(!vault.isUnlocked, "Vault must still be locked after wrong password")
 
-            print("[2/19] Recording Clip #1 while Vault is LOCKED, then simulating HARD POWER CUT...")
+            print("[2/20] Recording Clip #1 while Vault is LOCKED, then simulating HARD POWER CUT...")
             let powerCutURL = try recordSyntheticClip(
                 vault: vault,
                 durationSeconds: 3.8,
@@ -42,7 +42,7 @@ enum MaxWatchSelfTest {
             )
             try check(!vault.isUnlocked, "Vault must stay LOCKED while saving Clip #1")
 
-            print("[3/19] Recording Clip #2 while Vault is LOCKED, then flushing cleanly (Exit-Safe)...")
+            print("[3/20] Recording Clip #2 while Vault is LOCKED, then flushing cleanly (Exit-Safe)...")
             let cleanExitURL = try recordSyntheticClip(
                 vault: vault,
                 durationSeconds: 3.4,
@@ -67,7 +67,7 @@ enum MaxWatchSelfTest {
             }
             try check(blockedWhileLocked, "Opening clip reader must fail while vault is locked")
 
-            print("[4/19] Unlocking Vault and verifying Power-Cut Clip recovery + Clean-Exit Clip...")
+            print("[4/20] Unlocking Vault and verifying Power-Cut Clip recovery + Clean-Exit Clip...")
             try vault.unlock(password: "chill-max-watch-2026")
             try check(vault.isUnlocked, "Vault should unlock with valid password")
 
@@ -82,11 +82,11 @@ enum MaxWatchSelfTest {
             try check(cleanReader.header.cleanlyFinalized, "Clean-exit clip should be marked cleanly finalized")
             try check(cleanReader.mediaFragmentCount >= 3, "Clean-exit clip must have >= 3 media segments (got \(cleanReader.mediaFragmentCount))")
 
-            print("[5/19] Verifying zero-disk-plaintext RAM playback at 1x, 4x, and 12x speeds + fast ball seeking...")
+            print("[5/20] Verifying zero-disk-plaintext RAM playback at 1x, 4x, and 12x speeds + fast ball seeking...")
             try verifyPlaybackAndSpeeds(reader: powerCutReader, label: "PowerCutRecoveredClip")
             try verifyPlaybackAndSpeeds(reader: cleanReader, label: "CleanExitClip")
 
-            print("[6/19] Verifying Save & Next MP4 export (including inside-vault block & byte verification)...")
+            print("[6/20] Verifying Save & Next MP4 export (including inside-vault block & byte verification)...")
             let externalSaveDir = rootDir.appendingPathComponent("ExternalUserChosenFolder", isDirectory: true)
             try FileManager.default.createDirectory(at: externalSaveDir, withIntermediateDirectories: true)
             var blockedInsideVaultExport = false
@@ -102,7 +102,7 @@ enum MaxWatchSelfTest {
             try check(exportedSize == cleanReader.totalPlaintextLength && exportedSize > 10_000,
                       "Exported MP4 size (\(exportedSize)) must match exact plaintext length (\(cleanReader.totalPlaintextLength))")
 
-            print("[7/19] Verifying O(1) Vault Password Change & re-unlock...")
+            print("[7/20] Verifying O(1) Vault Password Change & re-unlock...")
             try vault.changePassword(currentPassword: "chill-max-watch-2026", newPassword: "new-vault-password-99")
             vault.lock()
             var oldPassRejected = false
@@ -117,12 +117,12 @@ enum MaxWatchSelfTest {
             try check(postRotateReader.totalPlaintextLength == cleanReader.totalPlaintextLength,
                       "Existing encrypted clips must remain readable after password change")
 
-            print("[8/19] Verifying instant Delete & Next secure wipe...")
+            print("[8/20] Verifying instant Delete & Next secure wipe...")
             try vault.secureDeleteClip(url: powerCutURL)
             try check(!FileManager.default.fileExists(atPath: powerCutURL.path), "Deleted clip must be removed")
             try check(vault.listSummaries().count == 1, "Remaining clip count should be 1")
 
-            print("[9/19] Verifying unambiguous international bottom-left timestamp & pixel burn-in...")
+            print("[9/20] Verifying unambiguous international bottom-left timestamp & pixel burn-in...")
             let testDate = Date(timeIntervalSince1970: 1_794_720_934) // Nov 2026
             let tsFull = ClipTimestampFormatter.format(testDate)
             let tsCompact = ClipTimestampFormatter.formatCompact(testDate)
@@ -135,7 +135,7 @@ enum MaxWatchSelfTest {
                       "Timestamp must spell out month word unambiguously (got '\(tsFull)')")
             try verifyBottomLeftPixelStamp(date: testDate)
 
-            print("[10/19] Verifying Audio OFF (Video-Only, hasAudio=false) recording & 1x/4x/12x playback...")
+            print("[10/20] Verifying Audio OFF (Video-Only, hasAudio=false) recording & 1x/4x/12x playback...")
             vault.lock()
             let videoOnlyURL = try recordSyntheticClip(
                 vault: vault,
@@ -152,36 +152,39 @@ enum MaxWatchSelfTest {
             let voReader = try vault.openClipReader(url: videoOnlyURL)
             try verifyPlaybackAndSpeeds(reader: voReader, label: "AudioOffVideoOnlyClip")
 
-            print("[11/19] Verifying SoundDetector checkpoints ('Normal Talking Voice') & 85Hz HPF acoustic wake...")
+            print("[11/20] Verifying SoundDetector checkpoints ('Normal Talking Voice') & 85Hz HPF acoustic wake...")
             try verifySoundDetectorAndCheckpoints()
 
-            print("[12/19] Verifying Default-ON Max Brightness When Locked boost/restore & Night Motion Floor...")
+            print("[12/20] Verifying Default-ON Max Brightness When Locked boost/restore & Night Motion Floor...")
             try verifyLockedBrightnessAndNightVision()
 
-            print("[13/19] Verifying Window Close, Menu Bar 'Open Max Watch', Dock Reopen & MAS Labels...")
+            print("[13/20] Verifying Window Close, Menu Bar 'Open Max Watch', Dock Reopen & MAS Labels...")
             try verifyWindowReopenAndMenuLifecycle(in: rootDir)
 
-            print("[14/19] Verifying Audio Clock-Skew Recovery, Watchdog Non-Starvation & Dead-Mic Detection...")
+            print("[14/20] Verifying Audio Clock-Skew Recovery, Watchdog Non-Starvation & Dead-Mic Detection...")
             try verifyAudioClockSkewAndDeadMicDetection(in: rootDir, vault: vault, externalDir: externalSaveDir)
 
-            print("[15/19] Verifying Verified Save-and-Delete-from-Vault Workflow...")
+            print("[15/20] Verifying Verified Save-and-Delete-from-Vault Workflow...")
             try verifySaveAndDeleteFromVault(vault: vault, externalDir: externalSaveDir)
 
-            print("[16/19] Verifying Optional 'Delete Oldest When Full' Ring-Buffer Pruning (Works While Locked)...")
+            print("[16/20] Verifying Optional 'Delete Oldest When Full' Ring-Buffer Pruning (Works While Locked)...")
             try verifyAutoPruneOldestClips(in: rootDir)
 
-            print("[17/19] Verifying 1-Second Silent Hover Tooltip State Machine & Default Settings...")
+            print("[17/20] Verifying 1-Second Silent Hover Tooltip State Machine & Default Settings...")
             try verifyDelayedHoverTooltipAndDefaults(in: rootDir)
 
-            print("[18/19] Verifying O(1) Cleanly-Finalized Clip Listing & Power-Cut Scan Consistency...")
+            print("[18/20] Verifying O(1) Cleanly-Finalized Clip Listing & Power-Cut Scan Consistency...")
             try verifyFastClipListing(vault: vault)
 
-            print("[19/19] Verifying Detached Async Stop-Finalize Survival Across Multi-Clip Recordings...")
+            print("[19/20] Verifying Detached Async Stop-Finalize Survival Across Multi-Clip Recordings...")
             try verifyDetachedAsyncFinalizeMultiClip(in: rootDir)
+
+            print("[20/20] Verifying Full AppController Motion->PreRoll->Stop->Immediate Play All Race, Multi-Clip & Save-Remove...")
+            try verifyAppControllerEndToEndMotionStopPlayMultiClip(in: rootDir, externalDir: externalSaveDir)
 
             vault.lock()
             try? FileManager.default.removeItem(at: rootDir)
-            print("ALL 19 MAX WATCH SELF-TESTS PASSED 100%.")
+            print("ALL 20 MAX WATCH SELF-TESTS PASSED 100%.")
             return 0
         } catch {
             fputs("SELF-TEST FAILED: \(error.localizedDescription)\n", stderr)
@@ -870,6 +873,280 @@ enum MaxWatchSelfTest {
             try check(rdr.mediaFragmentCount >= 1, "Clip #\(i + 1) must contain >= 1 playable encrypted media fragment")
         }
         v.lock()
+    }
+
+    private static func makeMotionSceneVideoBuffer(width: Int, height: Int, lumaFill: UInt8, stripePhase: Int, pts: CMTime) -> CMSampleBuffer? {
+        var pbOpt: CVPixelBuffer?
+        let attrs: [CFString: Any] = [kCVPixelBufferIOSurfacePropertiesKey: [:] as [CFString: Any]]
+        guard CVPixelBufferCreate(
+            kCFAllocatorDefault,
+            width,
+            height,
+            kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+            attrs as CFDictionary,
+            &pbOpt
+        ) == kCVReturnSuccess, let pb = pbOpt else {
+            return nil
+        }
+
+        CVPixelBufferLockBaseAddress(pb, [])
+        if let baseY = CVPixelBufferGetBaseAddressOfPlane(pb, 0) {
+            let bpr = CVPixelBufferGetBytesPerRowOfPlane(pb, 0)
+            memset(baseY, Int32(lumaFill), bpr * height)
+            if stripePhase >= 0 {
+                // Draw a moving bright vertical band covering ~25% of frame width so motion crosses > 10%
+                let ptr = baseY.assumingMemoryBound(to: UInt8.self)
+                let bandW = width / 4
+                let startX = (stripePhase * 40) % max(1, width - bandW)
+                for r in 0..<height {
+                    let row = r * bpr
+                    for c in startX..<(startX + bandW) {
+                        ptr[row + c] = 220
+                    }
+                }
+            }
+        }
+        if let baseUV = CVPixelBufferGetBaseAddressOfPlane(pb, 1) {
+            let bpr = CVPixelBufferGetBytesPerRowOfPlane(pb, 1)
+            memset(baseUV, 128, bpr * (height / 2))
+        }
+        CVPixelBufferUnlockBaseAddress(pb, [])
+
+        var fmtDesc: CMVideoFormatDescription?
+        guard CMVideoFormatDescriptionCreateForImageBuffer(
+            allocator: kCFAllocatorDefault,
+            imageBuffer: pb,
+            formatDescriptionOut: &fmtDesc
+        ) == noErr, let fmt = fmtDesc else {
+            return nil
+        }
+
+        var timing = CMSampleTimingInfo(
+            duration: CMTime(value: 1, timescale: 30),
+            presentationTimeStamp: pts,
+            decodeTimeStamp: .invalid
+        )
+        var sb: CMSampleBuffer?
+        let st = CMSampleBufferCreateReadyWithImageBuffer(
+            allocator: kCFAllocatorDefault,
+            imageBuffer: pb,
+            formatDescription: fmt,
+            sampleTiming: &timing,
+            sampleBufferOut: &sb
+        )
+        return st == noErr ? sb : nil
+    }
+
+    private static func decodePeakAudioAbs(fromMP4 url: URL) throws -> (samples: Int, peakAbs: Int32) {
+        let asset = AVURLAsset(url: url)
+        let loadSem = DispatchSemaphore(value: 0)
+        var loadedAudioTracks: [AVAssetTrack] = []
+        Task {
+            loadedAudioTracks = (try? await asset.loadTracks(withMediaType: .audio)) ?? []
+            loadSem.signal()
+        }
+        _ = loadSem.wait(timeout: .now() + 5.0)
+        try check(!loadedAudioTracks.isEmpty, "Exported MP4 \(url.lastPathComponent) must contain an AAC audio track")
+
+        let reader = try AVAssetReader(asset: asset)
+        let out = AVAssetReaderTrackOutput(track: loadedAudioTracks[0], outputSettings: [
+            AVFormatIDKey: kAudioFormatLinearPCM,
+            AVLinearPCMBitDepthKey: 16,
+            AVLinearPCMIsFloatKey: false,
+            AVLinearPCMIsBigEndianKey: false,
+            AVLinearPCMIsNonInterleaved: false
+        ])
+        reader.add(out)
+        try check(reader.startReading(), "AVAssetReader failed to start on \(url.lastPathComponent)")
+
+        var totalSamples = 0
+        var peakAbs: Int32 = 0
+        while let sb = out.copyNextSampleBuffer() {
+            if let extracted = AudioSampleExtractor.extractMonoPCM16(from: sb) {
+                totalSamples += extracted.samples.count
+                for s in extracted.samples {
+                    let a = abs(Int32(s))
+                    if a > peakAbs { peakAbs = a }
+                }
+            }
+        }
+        return (totalSamples, peakAbs)
+    }
+
+    private static func verifyAppControllerEndToEndMotionStopPlayMultiClip(in rootDir: URL, externalDir: URL) throws {
+        // Part A: Verify skewed pre-roll audio clock (+1200s ahead of video PTS) aligns cleanly without stalling!
+        let skewDir = rootDir.appendingPathComponent("SkewPreRollVault", isDirectory: true)
+        try? FileManager.default.removeItem(at: skewDir)
+        let skewVault = VaultManager(customVaultDirectory: skewDir)
+        try skewVault.initializeVault(password: "skew-preroll-2026")
+        do {
+            let cw = try skewVault.createClipWriter(width: 640, height: 360, hasAudio: true)
+            let sw = try VaultSegmentWriter(clipWriter: cw, width: 640, height: 360, hasAudio: true)
+            let vBase = 500.0
+            let aBase = 1700.0 // +1200 seconds ahead of video clock!
+            var preV: [PreRollVideoFrame] = []
+            var preA: [PreRollAudioChunk] = []
+            let yData = Data(repeating: 90, count: 640 * 360)
+            let uvData = Data(repeating: 128, count: 640 * 180)
+            for i in 0..<24 {
+                let t = Double(i) / 30.0
+                preV.append(PreRollVideoFrame(
+                    width: 640,
+                    height: 360,
+                    yPlane: yData,
+                    uvPlane: uvData,
+                    pts: CMTime(seconds: vBase + t, preferredTimescale: 600),
+                    captureDate: Date()
+                ))
+            }
+            for i in 0..<8 {
+                let t = Double(i) * 0.10
+                var pcm = [Int16](repeating: 0, count: 4800)
+                for s in 0..<4800 {
+                    pcm[s] = Int16((sin(2.0 * Double.pi * 660.0 * Double(s) / 48_000.0) * 0.28 * 32767.0).rounded())
+                }
+                let pData = pcm.withUnsafeBytes { Data($0) }
+                preA.append(PreRollAudioChunk(
+                    pcmData: pData,
+                    sampleCount: 4800,
+                    pts: CMTime(seconds: aBase + t, preferredTimescale: 48_000)
+                ))
+            }
+            sw.appendPreRoll(videoFrames: preV, audioChunks: preA)
+            for f in 24..<75 {
+                let t = Double(f) / 30.0
+                if let vb = makeSyntheticVideoBuffer(width: 640, height: 360, frameIndex: f, pts: CMTime(seconds: vBase + t, preferredTimescale: 600)) {
+                    sw.appendVideoSampleBuffer(vb)
+                }
+                if f % 3 == 0,
+                   let ab = makeTonePCMSampleBuffer(startTime: CMTime(seconds: aBase + t, preferredTimescale: 48_000), durationSeconds: 0.10) {
+                    sw.appendAudioSampleBuffer(ab)
+                }
+                RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.010))
+            }
+            sw.stopAndFinalizeSynchronously(timeoutSeconds: 4.0)
+            try skewVault.unlock(password: "skew-preroll-2026")
+            let sums = skewVault.listSummaries()
+            try check(sums.count == 1 && sums[0].cleanlyFinalized,
+                      "Skewed +1200s pre-roll audio clip must flush and finalize cleanly (got \(sums.count))")
+            let expURL = try skewVault.exportClipToDirectory(clipURL: sums[0].url, directoryURL: externalDir)
+            let stats = try decodePeakAudioAbs(fromMP4: expURL)
+            try check(stats.samples > 48_000 && stats.peakAbs > 2000,
+                      "Skewed pre-roll clip must preserve audible audio (samples=\(stats.samples), peak=\(stats.peakAbs))")
+            skewVault.lock()
+        }
+
+        // Part B: Full AppController E2E -> Arm -> Warmup -> Motion Trigger -> Play All WHILE recording (with 10Hz UI ticks)
+        // -> Back-to-back Clip #2 -> Stop -> Immediate (0ms) Play All while finalizing -> Save & Remove from Vault!
+        let app = NSApplication.shared
+        app.setActivationPolicy(.prohibited)
+
+        let e2eDir = rootDir.appendingPathComponent("AppControllerE2EVault", isDirectory: true)
+        try? FileManager.default.removeItem(at: e2eDir)
+        let ctrl = AppController(customVaultDirectory: e2eDir)
+        ctrl.buildUIForLifecycleTesting()
+        defer { ctrl.teardownUIForLifecycleTesting() }
+
+        let pw = "e2e-controller-pass-2026"
+        try ctrl.vault.initializeVault(password: pw)
+        ctrl.configureSyntheticCaptureForTesting(width: 640, height: 360, hasAudio: true)
+
+        func pumpMain(seconds: Double, tickUI: Bool = true) {
+            let end = Date().addingTimeInterval(seconds)
+            while Date() < end {
+                RunLoop.main.run(until: Date().addingTimeInterval(0.015))
+                if tickUI {
+                    ctrl.tickUITimerForTesting()
+                }
+            }
+        }
+
+        var timelineSec = 10.0
+
+        func feedFrames(count: Int, moving: Bool, startPhase: Int = 0) {
+            for i in 0..<count {
+                let vPTS = CMTime(seconds: timelineSec, preferredTimescale: 600)
+                if let vb = makeMotionSceneVideoBuffer(
+                    width: 640,
+                    height: 360,
+                    lumaFill: 70,
+                    stripePhase: moving ? (startPhase + i) : -1,
+                    pts: vPTS
+                ) {
+                    ctrl.feedSyntheticVideoForTesting(vb)
+                }
+                if i % 3 == 0 {
+                    let aPTS = CMTime(seconds: timelineSec, preferredTimescale: 48_000)
+                    if let ab = makeTonePCMSampleBuffer(startTime: aPTS, durationSeconds: 0.10) {
+                        ctrl.feedSyntheticAudioForTesting(ab)
+                    }
+                }
+                timelineSec += 1.0 / 30.0
+                RunLoop.main.run(until: Date().addingTimeInterval(0.012))
+            }
+        }
+
+        // --- Clip #1: Arm -> Warmup (motion must NOT trigger yet) -> Motion Trigger -> Play All directly while recording! ---
+        ctrl.armForTesting(warmupSeconds: 0.25)
+        feedFrames(count: 6, moving: true, startPhase: 0) // ~0.08s during warmup
+        try check(!ctrl.isRecordingClipForTesting, "Motion during warmup window must NOT start recording prematurely")
+
+        pumpMain(seconds: 0.24, tickUI: true) // Warmup finishes
+        feedFrames(count: 15, moving: true, startPhase: 10) // Crosses >1.25% on >=2 consecutive 10Hz ticks!
+        pumpMain(seconds: 0.08, tickUI: true)
+        try check(ctrl.isRecordingClipForTesting, "Motion after warmup MUST trigger AppController recording")
+
+        // Record ~1.4s of live video + 660Hz audio
+        feedFrames(count: 42, moving: false)
+
+        // Unlock vault while still in Live Camera mode (isInPlayerMode == false) and recording,
+        // then IMMEDIATELY invoke Play All while pumping onUITimerTick()!
+        // Previously, stopCurrentRecordingClip() + onUITimerTick() re-locked the vault before Play All started!
+        try ctrl.vault.unlock(password: pw)
+        ctrl.playAllUnlockedForTesting()
+
+        let wait1Deadline = Date().addingTimeInterval(5.0)
+        while (ctrl.isRecordingClipForTesting || ctrl.isFinalizingAnyClipForTesting || ctrl.unlockedClipCountForTesting < 1)
+                && Date() < wait1Deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+            ctrl.tickUITimerForTesting()
+        }
+        try check(ctrl.vault.isUnlocked, "Vault MUST remain unlocked when Play All seals an active recording")
+        try check(ctrl.unlockedClipCountForTesting == 1,
+                  "Play All during active recording MUST immediately show Clip #1 (got \(ctrl.unlockedClipCountForTesting))")
+        try check(ctrl.currentClipIndexForTesting == 0, "Play All must load Clip #1 at index 0")
+
+        // --- Clip #2: Arm again -> Motion Trigger -> Click STOP -> Immediately (0ms) click Play All while finalizing! ---
+        ctrl.armForTesting(warmupSeconds: 0.20)
+        try check(!ctrl.vault.isUnlocked, "Re-arming MUST lock the vault")
+        pumpMain(seconds: 0.24, tickUI: true)
+        feedFrames(count: 15, moving: true, startPhase: 25)
+        pumpMain(seconds: 0.08, tickUI: true)
+        try check(ctrl.isRecordingClipForTesting, "Second arm cycle MUST trigger Clip #2 recording")
+        feedFrames(count: 42, moving: false)
+
+        // Press Stop, then IMMEDIATELY (0ms delay!) unlock & press Play All while Clip #2 is mid-finalization!
+        ctrl.disarmAndStopForTesting()
+        try ctrl.vault.unlock(password: pw)
+        ctrl.playAllUnlockedForTesting()
+
+        let wait2Deadline = Date().addingTimeInterval(5.0)
+        while (ctrl.isFinalizingAnyClipForTesting || ctrl.unlockedClipCountForTesting < 2)
+                && Date() < wait2Deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+            ctrl.tickUITimerForTesting()
+        }
+        try check(ctrl.vault.isUnlocked, "Vault MUST stay unlocked across Stop -> immediate Play All finalization")
+        try check(ctrl.unlockedClipCountForTesting == 2,
+                  "Stop -> immediate Play All MUST show BOTH Clip #1 and Clip #2 with zero restart (got \(ctrl.unlockedClipCountForTesting))")
+
+        // --- Save & Remove Clip #1 through AppController and verify audible audio + vault cleanup ---
+        let savedClip1URL = try ctrl.saveAndRemoveCurrentClipForTesting(toDirectory: externalDir)
+        let audioCheck = try decodePeakAudioAbs(fromMP4: savedClip1URL)
+        try check(audioCheck.samples > 40_000 && audioCheck.peakAbs > 2000,
+                  "AppController E2E saved clip MUST contain audible recorded audio (samples=\(audioCheck.samples), peak=\(audioCheck.peakAbs))")
+        try check(ctrl.unlockedClipCountForTesting == 1,
+                  "Save & Remove MUST immediately remove Clip #1 from vault leaving 1 clip (got \(ctrl.unlockedClipCountForTesting))")
     }
 }
 

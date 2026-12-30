@@ -247,6 +247,8 @@ final class AppController: NSObject,
 
     // Shared Recorder State (Main Thread)
     private var isArmed: Bool = false
+    private var armedWarmupEndMain: Date = .distantPast
+    private var didReportWarmupFinished: Bool = true
     private var isRecordingClip: Bool = false
     private var activeRecordingClipURL: URL?
     private var finalizingClipURLs: Set<URL> = []
@@ -2836,6 +2838,12 @@ final class AppController: NSObject,
             }
         }
 
+        // Refresh HUD banner once the 1.1s arming warmup completes so "Warming up" flips to "Waiting for Motion"
+        if isArmed && !didReportWarmupFinished && now >= armedWarmupEndMain {
+            didReportWarmupFinished = true
+            updateHeaderStatusTexts()
+        }
+
         // Motion meter & readout
         let motionFrac = min(1.0, latestMotionPercent / 12.0)
         motionMeterView.fraction = motionFrac
@@ -2946,9 +2954,15 @@ final class AppController: NSObject,
             statusPillLabel.textColor = .systemRed
             hudPrimaryLabel.stringValue = "RECORDING TO LOCKED VAULT (\(wakeModeSummary)) • \(activeCameraSummary)\(pruneNote) • Safe on Exit & Power Loss"
         } else if isArmed {
-            statusPillLabel.stringValue = "● ARMED (\(wakeModeSummary)) • \(lockBadge)"
-            statusPillLabel.textColor = .systemGreen
-            hudPrimaryLabel.stringValue = "ARMED (\(wakeModeSummary)) • \(activeCameraSummary)\(nightNote)\(pruneNote) • Lock screen anytime (Ctrl+Cmd+Q)"
+            if Date() < armedWarmupEndMain {
+                statusPillLabel.stringValue = "● ARMING (1s WARMUP) • \(lockBadge)"
+                statusPillLabel.textColor = .systemYellow
+                hudPrimaryLabel.stringValue = "WARMING UP (1s) • Stabilizing camera before \(wakeModeSummary.lowercased()) detection starts..."
+            } else {
+                statusPillLabel.stringValue = "● ARMED • WAITING FOR \(wakeModeSummary)"
+                statusPillLabel.textColor = .systemGreen
+                hudPrimaryLabel.stringValue = "ARMED & WAITING FOR \(wakeModeSummary) • Recording starts when \(wakeModeSummary.lowercased()) crosses trigger • \(activeCameraSummary)\(nightNote)\(pruneNote)"
+            }
         } else {
             statusPillLabel.stringValue = "OFFLINE • \(lockBadge)"
             statusPillLabel.textColor = .systemTeal
@@ -2966,6 +2980,8 @@ final class AppController: NSObject,
     @objc private func toggleArmedClicked() {
         if isArmed {
             isArmed = false
+            armedWarmupEndMain = .distantPast
+            didReportWarmupFinished = true
             sleepAndLock.setArmedPreventingIdleSleep(false)
             mediaSampleQueue.async { [weak self] in
                 guard let self = self else { return }
@@ -2994,12 +3010,14 @@ final class AppController: NSObject,
         armNow()
     }
 
-    private func armNow() {
+    private func armNow(warmupSeconds: TimeInterval = 1.1) {
         // Always lock the vault and switch to Live Camera when arming Motion Detection
         // so nobody entering the room can press Play All or Delete without the password!
         lockVaultImmediately(keepCurrentStageIfCamera: false)
         isArmed = true
-        let warmup = Date().addingTimeInterval(1.1)
+        let warmup = Date().addingTimeInterval(warmupSeconds)
+        armedWarmupEndMain = warmup
+        didReportWarmupFinished = (warmupSeconds <= 0)
         let warmupRef = warmup.timeIntervalSinceReferenceDate
         let wakeSoundSnapshot = isWakeOnSoundEnabled && isAudioRecordingEnabled
         let soundSensSnapshot = soundSensitivityPercent
@@ -3077,7 +3095,20 @@ final class AppController: NSObject,
             presentUnlockPasswordSheet(prompt: "Enter your Vault Password to review saved clips.") { [weak self] unlocked in
                 guard let self = self, unlocked else { return }
                 self.setStageMode(playerMode: true)
-                self.refreshVaultUIState()
+                if self.isRecordingClip || !self.finalizingClipURLs.isEmpty {
+                    self.nowPlayingTitleLabel.stringValue = "Finishing & sealing latest clip..."
+                    self.nowPlayingMetaLabel.stringValue = "Your latest clip will appear in the vault as soon as sealing completes."
+                    self.stopCurrentRecordingClip { [weak self] in
+                        guard let self = self, self.vault.isUnlocked, self.isInPlayerMode else { return }
+                        self.refreshVaultUIState()
+                        if self.currentClipIndex < 0 && !self.unlockedClips.isEmpty {
+                            self.nowPlayingTitleLabel.stringValue = "Vault Unlocked (\(self.unlockedClips.count) clip\(self.unlockedClips.count == 1 ? "" : "s"))"
+                            self.nowPlayingMetaLabel.stringValue = "Click Play All or select any clip in the sidebar."
+                        }
+                    }
+                } else {
+                    self.refreshVaultUIState()
+                }
             }
         }
     }
@@ -3294,19 +3325,29 @@ final class AppController: NSObject,
         }
     }
 
+    private func proceedPlayAllWhenUnlocked() {
+        // Switch into Vault Player mode BEFORE awaiting clip finalization so neither
+        // stopCurrentRecordingClip() nor the 10Hz onUITimerTick() auto-lock ever locks
+        // the freshly unlocked vault out from under Play All!
+        lastVaultInteractionAt = Date()
+        setStageMode(playerMode: true)
+        if isRecordingClip || !finalizingClipURLs.isEmpty {
+            nowPlayingTitleLabel.stringValue = "Finishing & sealing latest clip..."
+            nowPlayingMetaLabel.stringValue = "Encrypting final segment to disk before playback starts..."
+            stopCurrentRecordingClip { [weak self] in
+                guard let self = self, self.vault.isUnlocked, self.isInPlayerMode else { return }
+                self.startPlayAllUnlockedSequence()
+            }
+        } else {
+            startPlayAllUnlockedSequence()
+        }
+    }
+
     @objc private func playAllClicked() {
         bringMainWindowToFront()
 
         let proceedUnlocked = { [weak self] in
-            guard let self = self else { return }
-            // If currently recording or finalizing a clip when Play All is pressed, wait for clean seal first!
-            if self.isRecordingClip || !self.finalizingClipURLs.isEmpty {
-                self.stopCurrentRecordingClip { [weak self] in
-                    self?.startPlayAllUnlockedSequence()
-                }
-            } else {
-                self.startPlayAllUnlockedSequence()
-            }
+            self?.proceedPlayAllWhenUnlocked()
         }
 
         if !vault.isInitialized {
@@ -3931,6 +3972,84 @@ final class AppController: NSObject,
 
     internal var isAutoNextEnabledForTesting: Bool { isAutoNextEnabled }
     internal var isAutoPruneOldestEnabledForTesting: Bool { isAutoPruneOldestEnabled }
+    internal var isRecordingClipForTesting: Bool { isRecordingClip }
+    internal var isFinalizingAnyClipForTesting: Bool { !finalizingClipURLs.isEmpty }
+    internal var unlockedClipCountForTesting: Int { unlockedClips.count }
+    internal var currentClipIndexForTesting: Int { currentClipIndex }
+    internal var unlockedClipsForTesting: [EncryptedClipSummary] { unlockedClips }
+
+    internal func configureSyntheticCaptureForTesting(width: Int, height: Int, hasAudio: Bool) {
+        activeWidth = width
+        activeHeight = height
+        activeAudioActive = hasAudio
+        isAudioRecordingEnabled = hasAudio
+        mediaSampleQueue.sync {
+            sampleQueueAudioEnabled = hasAudio
+        }
+    }
+
+    internal func armForTesting(warmupSeconds: TimeInterval) {
+        armNow(warmupSeconds: warmupSeconds)
+    }
+
+    internal func disarmAndStopForTesting() {
+        if isArmed {
+            toggleArmedClicked()
+        } else {
+            stopCurrentRecordingClip()
+        }
+    }
+
+    internal func feedSyntheticVideoForTesting(_ sampleBuffer: CMSampleBuffer) {
+        mediaSampleQueue.sync {
+            handleVideoSampleBuffer(sampleBuffer)
+        }
+    }
+
+    internal func feedSyntheticAudioForTesting(_ sampleBuffer: CMSampleBuffer) {
+        mediaSampleQueue.sync {
+            guard sampleQueueAudioEnabled else { return }
+            if let writer = activeSegmentWriter {
+                writer.appendAudioSampleBuffer(sampleBuffer)
+            }
+            let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+            if var extracted = AudioSampleExtractor.extractMonoPCM16(from: sampleBuffer), !extracted.samples.isEmpty {
+                if sampleQueueArmed && activeSegmentWriter == nil && pts.isValid && extracted.sampleRate == 48_000 {
+                    let pcmCopy = extracted.samples.withUnsafeBytes { Data($0) }
+                    preRollAudioRing.append(PreRollAudioChunk(pcmData: pcmCopy, sampleCount: extracted.samples.count, pts: pts))
+                    let cutoff = CMTimeSubtract(pts, CMTime(seconds: preRollSeconds + 0.15, preferredTimescale: 48_000))
+                    while preRollAudioRing.count > 100 || (preRollAudioRing.count > 2 && CMTimeCompare(preRollAudioRing[0].pts, cutoff) < 0) {
+                        preRollAudioRing[0].secureWipe()
+                        preRollAudioRing.removeFirst()
+                    }
+                }
+                extracted.samples.withUnsafeMutableBytes { raw in
+                    if let base = raw.baseAddress, raw.count > 0 {
+                        memset_s(base, raw.count, 0, raw.count)
+                    }
+                }
+            }
+        }
+    }
+
+    internal func tickUITimerForTesting() {
+        onUITimerTick()
+    }
+
+    internal func playAllUnlockedForTesting() {
+        proceedPlayAllWhenUnlocked()
+    }
+
+    internal func saveAndRemoveCurrentClipForTesting(toDirectory dirURL: URL) throws -> URL {
+        guard vault.isUnlocked, currentClipIndex >= 0, currentClipIndex < unlockedClips.count else {
+            throw VaultError.ioFailure("No active unlocked clip selected for Save & Remove test")
+        }
+        let targetIndex = currentClipIndex
+        let summary = unlockedClips[targetIndex]
+        let savedURL = try vault.exportClipToDirectory(clipURL: summary.url, directoryURL: dirURL)
+        finishVerifiedSaveAndRemoveFromVault(summary: summary, savedURL: savedURL, resumeIndex: targetIndex)
+        return savedURL
+    }
 
     internal func teardownUIForLifecycleTesting() {
         hoverTooltipController?.teardown()

@@ -441,12 +441,33 @@ final class VaultSegmentWriter: NSObject, AVAssetWriterDelegate {
               let vIn = videoInput,
               let adaptor = pixelBufferAdaptor else { return }
 
+        // Determine the clock base for pre-roll audio. Normally camera and mic share the same
+        // host clock epoch, but Bluetooth/USB/Continuity mics can run on an offset epoch.
+        // Anchoring to the video span prevents skewed pre-roll audio from writing far-future PTS
+        // that would stall 1-second fMP4 segment flushing!
+        var preRollAudioBase: CMTime = .invalid
+        if hasAudio,
+           let firstV = videoFrames.first, firstV.pts.isValid,
+           let lastV = videoFrames.last, lastV.pts.isValid,
+           let lastA = audioChunks.last, lastA.pts.isValid {
+            let videoSpan = max(.zero, CMTimeSubtract(lastV.pts, firstV.pts))
+            let clockDelta = abs(CMTimeGetSeconds(CMTimeSubtract(lastA.pts, lastV.pts)))
+            if clockDelta.isFinite && clockDelta <= 0.75 {
+                preRollAudioBase = firstV.pts
+            } else {
+                preRollAudioBase = CMTimeSubtract(lastA.pts, videoSpan)
+            }
+        }
+
         var audioIndex = 0
         for frame in videoFrames {
             guard !isFinishing, writer.status == .writing, frame.pts.isValid else { break }
 
             if !sessionStarted {
                 firstVideoPTS = frame.pts
+                if !preRollAudioBase.isValid {
+                    preRollAudioBase = firstVideoPTS
+                }
                 writer.startSession(atSourceTime: .zero)
                 sessionStarted = true
             }
@@ -472,14 +493,14 @@ final class VaultSegmentWriter: NSObject, AVAssetWriterDelegate {
             }
 
             // Interleave pre-roll audio chunks up to this video frame's PTS so 1s fMP4 segments flush smoothly
-            if hasAudio, let aIn = audioInput {
+            if hasAudio, preRollAudioBase.isValid, let aIn = audioInput {
                 while audioIndex < audioChunks.count {
                     let chunk = audioChunks[audioIndex]
                     if !chunk.pts.isValid {
                         audioIndex += 1
                         continue
                     }
-                    let aRel = CMTimeSubtract(chunk.pts, firstVideoPTS)
+                    let aRel = CMTimeSubtract(chunk.pts, preRollAudioBase)
                     if aRel < .zero {
                         audioIndex += 1
                         continue
@@ -512,7 +533,7 @@ final class VaultSegmentWriter: NSObject, AVAssetWriterDelegate {
                        ) {
                         if aIn.append(pcmSB) {
                             if !audioClockBase.isValid {
-                                audioClockBase = firstVideoPTS
+                                audioClockBase = preRollAudioBase
                             }
                             let dur = CMTime(value: CMTimeValue(chunk.sampleCount), timescale: 48_000)
                             latestAudioRelativePTS = CMTimeAdd(effectivePTS, dur)
@@ -523,14 +544,15 @@ final class VaultSegmentWriter: NSObject, AVAssetWriterDelegate {
             }
         }
 
-        // Flush any remaining pre-roll audio chunks captured right around the trigger frame
-        if hasAudio, sessionStarted, firstVideoPTS.isValid, let aIn = audioInput {
+        // Flush any remaining pre-roll audio chunks captured right around the trigger frame (strictly bounded)
+        if hasAudio, sessionStarted, firstVideoPTS.isValid, preRollAudioBase.isValid, let aIn = audioInput {
+            let maxTailPTS = CMTimeAdd(latestVideoRelativePTS, CMTime(seconds: 0.25, preferredTimescale: 600))
             while audioIndex < audioChunks.count {
                 let chunk = audioChunks[audioIndex]
                 audioIndex += 1
                 guard chunk.pts.isValid else { continue }
-                let aRel = CMTimeSubtract(chunk.pts, firstVideoPTS)
-                guard aRel >= .zero else { continue }
+                let aRel = CMTimeSubtract(chunk.pts, preRollAudioBase)
+                guard aRel >= .zero, CMTimeCompare(aRel, maxTailPTS) <= 0 else { continue }
                 let effectivePTS: CMTime
                 if latestAudioRelativePTS.isValid && CMTimeCompare(aRel, latestAudioRelativePTS) < 0 {
                     let overlap = CMTimeGetSeconds(CMTimeSubtract(latestAudioRelativePTS, aRel))
@@ -555,7 +577,7 @@ final class VaultSegmentWriter: NSObject, AVAssetWriterDelegate {
                    ) {
                     if aIn.append(pcmSB) {
                         if !audioClockBase.isValid {
-                            audioClockBase = firstVideoPTS
+                            audioClockBase = preRollAudioBase
                         }
                         let dur = CMTime(value: CMTimeValue(chunk.sampleCount), timescale: 48_000)
                         latestAudioRelativePTS = CMTimeAdd(effectivePTS, dur)
