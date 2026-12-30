@@ -24,8 +24,8 @@ Note: This does not disable the light that shows when the camera is recording. I
 
 Download the Apple-signed and notarized universal installer (`macOS 13.0+` Ventura, Sonoma, Sequoia, and newer on M1/M2/M3/M4 & Intel Macs) from [**GitHub Releases**](https://github.com/MaxFreedomPollard/Max-Watch/releases/latest):
 
-- [**`Max-Watch-1.4.0.dmg`**](https://github.com/MaxFreedomPollard/Max-Watch/releases/download/v1.4.0/Max-Watch-1.4.0.dmg): Open the disk image and drag **Max Watch.app** into **Applications**.
-- [**`Max-Watch-1.4.0.pkg`**](https://github.com/MaxFreedomPollard/Max-Watch/releases/download/v1.4.0/Max-Watch-1.4.0.pkg): Standard macOS installer package that installs directly to `/Applications/Max Watch.app`.
+- [**`Max-Watch-1.5.0.dmg`**](https://github.com/MaxFreedomPollard/Max-Watch/releases/download/v1.5.0/Max-Watch-1.5.0.dmg): Open the disk image and drag **Max Watch.app** into **Applications**.
+- [**`Max-Watch-1.5.0.pkg`**](https://github.com/MaxFreedomPollard/Max-Watch/releases/download/v1.5.0/Max-Watch-1.5.0.pkg): Standard macOS installer package that installs directly to `/Applications/Max Watch.app`.
 
 Or install on macOS via **Homebrew**:
 
@@ -38,9 +38,9 @@ brew install --cask max-watch
 
 Download the Windows installer or zero-install portable `.exe` (`Windows 10` & `Windows 11` on Intel, AMD, and Snapdragon / Surface ARM64 PCs) from [**GitHub Releases**](https://github.com/MaxFreedomPollard/Max-Watch/releases/latest):
 
-- [**`Max-Watch-1.4.0-Windows-Setup.exe`**](https://github.com/MaxFreedomPollard/Max-Watch/releases/download/v1.4.0/Max-Watch-1.4.0-Windows-Setup.exe): Universal `x64 + ARM64` Windows installer (installs Start Menu & optional Desktop shortcut, no admin rights required).
-- [**`Max-Watch-1.4.0-Windows-Portable-x64.exe`**](https://github.com/MaxFreedomPollard/Max-Watch/releases/download/v1.4.0/Max-Watch-1.4.0-Windows-Portable-x64.exe): Standalone single-file portable app for Intel & AMD Windows PCs (runs immediately on download with zero installation).
-- [**`Max-Watch-1.4.0-Windows-Portable-ARM64.exe`**](https://github.com/MaxFreedomPollard/Max-Watch/releases/download/v1.4.0/Max-Watch-1.4.0-Windows-Portable-ARM64.exe): Standalone single-file portable app for ARM64 / Snapdragon Windows laptops.
+- [**`Max-Watch-1.5.0-Windows-Setup.exe`**](https://github.com/MaxFreedomPollard/Max-Watch/releases/download/v1.5.0/Max-Watch-1.5.0-Windows-Setup.exe): Universal `x64 + ARM64` Windows installer (installs Start Menu & optional Desktop shortcut, no admin rights required).
+- [**`Max-Watch-1.5.0-Windows-Portable-x64.exe`**](https://github.com/MaxFreedomPollard/Max-Watch/releases/download/v1.5.0/Max-Watch-1.5.0-Windows-Portable-x64.exe): Standalone single-file portable app for Intel & AMD Windows PCs (runs immediately on download with zero installation).
+- [**`Max-Watch-1.5.0-Windows-Portable-ARM64.exe`**](https://github.com/MaxFreedomPollard/Max-Watch/releases/download/v1.5.0/Max-Watch-1.5.0-Windows-Portable-ARM64.exe): Standalone single-file portable app for ARM64 / Snapdragon Windows laptops.
 
 ![Max Watch Live Motion Detection & Locked AES-256 Vault](./docs/assets/01_live_motion_studio.png)
 
@@ -57,7 +57,10 @@ Download the Windows installer or zero-install portable `.exe` (`Windows 10` & `
   - **`78%` (`-40 dB`)** — *"Quiet Voice / Footsteps"* (soft talking across room, footsteps, keys, doorknob turn)
   - **`95%` (`-48 dB`)** — *"Whisper / Soft Rustle"* (faint whisper, tiptoeing, fabric or paper rustle in quiet rooms)
 - **1.25-Second RAM Pre-Roll Ring Buffer**: Continuously buffers the last `1.25s` of video and audio purely in RAM while armed (securely zero-wiped on disarm, zero disk writes) so every triggered clip captures the moment *right before* a knock, voice, or motion event.
-- **One-Click Audio ON / OFF Switch**: Toggle microphone recording ON or OFF anytime (`Cmd+Shift+A` on Mac / `Ctrl+Shift+A` on Windows, or the studio deck switch) to record full `48 kHz` AAC sound or silent video-only clips, plus a quick playback mute toggle inside the Vault Player.
+- **Live Microphone Health Alerts & One-Click Fix Mic**: Detects OS microphone mute, 0% input volume, and silent digital flatline streams (`>2.5s` of exact digital zeros) in real time, flags the issue immediately on the status bar and meter, and offers a one-click **Fix Mic** button to unmute and restore input gain so you never discover silent recordings afterward.
+- **One-Click Audio ON / OFF Switch**: Toggle microphone recording ON or OFF anytime (`Cmd+Shift+A` on Mac / `Ctrl+Shift+A` on Windows, or the studio deck switch) to record full `48 kHz` AAC sound or silent video-only clips, plus a quick playback mute toggle inside the Vault Player (with clear `Muted (12x)` indication at 12x speed).
+- **Optional `Delete Oldest When Full` Disk Management (OFF by Default)**: Enable this toggle if you want Max Watch to automatically zero-wipe the oldest encrypted vault clips whenever free disk space drops below `500 MB` (freeing up to `1 GB`, even while the vault is locked, while protecting the active recording).
+- **Minimal 1-Second Hover Tooltips**: Resting the mouse pointer over any setting toggle for 1 second quietly shows a compact explanation without interrupting clicks or normal operation.
 - **Unambiguous International Bottom-Left Timestamp**: Every recorded clip embeds a small, clear local computer-time timestamp in the bottom-left corner with the month spelled out and a 4-digit year (e.g., `14 Nov 2026 • 9:35:34 PM PST` or `21:35:34 CET`), avoiding ambiguous numeric `11/12/26` dates across countries.
 - Works with built-in laptop / desktop webcams, Continuity Camera, and external USB webcams or capture devices (`1080p` hardware H.264 encoding via Apple VideoToolbox on Mac and Windows Media Foundation on Windows).
 - Each motion or sound event records for at least 60 seconds and extends automatically without file-size or duration limits for as long as activity continues.
@@ -78,10 +81,10 @@ Download the Windows installer or zero-install portable `.exe` (`Windows 10` & `
 ### 5. Password-Locked `Play All`, Fast-Drag Timeline Scrubber Ball & `1x` / `4x` / `12x` Speeds
 - Unlocking **Play All** streams decrypted segments directly from RAM (`AVAssetResourceLoader` on Mac / custom `IMFByteStream` on Windows) with **zero unencrypted temporary files ever written to disk**.
 - **Fast-Drag Scrubber Ball**: Grab and slide the timeline scrubber ball across any recording to scrub through video frames instantaneously as you drag it.
-- **Multi-Speed Shuttle**: Watch clips sequentially hands-free at **Normal (`1x`)**, **`4x`**, or **`12x`** speed.
+- **Multi-Speed Shuttle & `Auto-Next` Toggle**: Watch clips at **Normal (`1x`)**, **`4x`**, or **`12x`** speed. **Auto-Next** defaults to **ON** (automatically advances to the next clip when one ends); switch **Auto-Next** to **OFF** to keep autoplaying each loaded clip while pausing at the end until you press **Next**.
 
-### 6. One-Click `Save & Next` and `Delete & Next` Clip Triage
-- **`Save & Next` (`Cmd+S` / `Ctrl+S`)**: Choose any folder on your computer outside the vault (such as `Desktop`, `Movies`/`Videos`, `Downloads`, or an external drive) to export a standard playable `.mp4` copy of the current clip and immediately jump to the next clip in a single click (`Cmd+Shift+S` / `Ctrl+Shift+S` changes your target folder anytime).
+### 6. One-Click `Save & Next` (Auto-Removes Vault Copy) and `Delete & Next` Clip Triage
+- **`Save & Next` (`Cmd+S` / `Ctrl+S`) & `Save As...` (`Cmd+E` / `Ctrl+E`)**: Choose any folder on your computer outside the vault (remembered across restarts; `Cmd+Shift+S` / `Ctrl+Shift+S` changes it anytime) to export a verified playable `.mp4` copy. Once the exported `.mp4` is flushed to disk and byte-verified, Max Watch automatically removes the clip from the internal vault and jumps to the next clip so saved clips never replay during **Play All**. If export fails or is cancelled, the vault copy stays untouched.
 - **`Delete & Next` (`Cmd+Delete` / `Ctrl+Delete`)**: Securely zero-wipe unwanted clips from the encrypted vault and immediately advance to play the next recording.
 
 ### 7. 100% Offline Enforcement

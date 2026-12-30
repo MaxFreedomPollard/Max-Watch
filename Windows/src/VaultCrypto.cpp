@@ -1999,6 +1999,10 @@ std::vector<EncryptedClipSummary> VaultManager::listSummaries(const std::wstring
             hdr = ClipFileHeader::parse(hdrBytes.data(), hdrBytes.size());
             headerOk = true;
 
+            // For cleanly finalized clips with valid header duration (> 0.1s), validate init + first media
+            // segment in O(1) time instead of scanning every 1-second chunk header.
+            // Unfinalized (power-cut) clips still scan all chunks to compute exact recovered duration.
+            const bool canUseFastScan = hdr.cleanlyFinalized() && hdr.durationMs > 100;
             uint64_t cursor = ClipFileHeader::kByteSize;
             while (cursor + 5 <= fSize) {
 #ifdef _WIN32
@@ -2015,6 +2019,9 @@ std::vector<EncryptedClipSummary> VaultManager::listSummaries(const std::wstring
                 chunkCount++;
                 if (rawKind == 2) mediaFragments++;
                 cursor += 5 + static_cast<uint64_t>(cLen);
+                if (canUseFastScan && chunkCount >= 2 && mediaFragments >= 1) {
+                    break;
+                }
             }
         } catch (...) {
         }
@@ -2122,6 +2129,9 @@ void VaultManager::exportClipAsMP4(const std::wstring& clipPath, const std::wstr
     auto reader = openClipReader(clipPath);
     reader->ensureStandardMp4Layout();
     const int64_t totalExportBytes = reader->standardMp4Length();
+    if (totalExportBytes <= 0) {
+        throw VaultException(VaultErrorKind::IoFailure, "Clip contains no playable media bytes to export.");
+    }
 #ifdef _WIN32
     HANDLE hOut = CreateFileW(
         destinationPath.c_str(),
@@ -2137,6 +2147,7 @@ void VaultManager::exportClipAsMP4(const std::wstring& clipPath, const std::wstr
     }
     int64_t offset = 0;
     constexpr size_t kStep = 1048576;
+    bool exportComplete = false;
     try {
         while (offset < totalExportBytes) {
             auto chunk = reader->readStandardMp4Range(offset, kStep);
@@ -2150,10 +2161,24 @@ void VaultManager::exportClipAsMP4(const std::wstring& clipPath, const std::wstr
             }
             offset += static_cast<int64_t>(n);
         }
-        FlushFileBuffers(hOut);
+        if (offset != totalExportBytes) {
+            throw VaultException(VaultErrorKind::IoFailure, "MP4 export size mismatch.");
+        }
+        if (!FlushFileBuffers(hOut)) {
+            throw VaultException(VaultErrorKind::IoFailure, "MP4 export disk flush failed.");
+        }
+        LARGE_INTEGER finalSz{};
+        if (!GetFileSizeEx(hOut, &finalSz) || finalSz.QuadPart != totalExportBytes) {
+            throw VaultException(VaultErrorKind::IoFailure, "MP4 export failed post-write size verification.");
+        }
+        exportComplete = true;
         CloseHandle(hOut);
     } catch (...) {
         CloseHandle(hOut);
+        if (!exportComplete) {
+            std::error_code delEc;
+            fs::remove(fs::path(destinationPath), delEc);
+        }
         throw;
     }
 #else
@@ -2169,7 +2194,130 @@ void VaultManager::exportClipAsMP4(const std::wstring& clipPath, const std::wstr
         crypto::secureZeroVec(chunk);
     }
     ofs.flush();
+    if (!ofs || offset != totalExportBytes) {
+        ofs.close();
+        std::error_code delEc;
+        fs::remove(fs::path(destinationPath), delEc);
+        throw VaultException(VaultErrorKind::IoFailure, "MP4 export verification failed.");
+    }
 #endif
+}
+
+uint64_t VaultManager::availableDiskSpaceBytes() const {
+#ifdef _WIN32
+    ULARGE_INTEGER freeAvail{};
+    if (GetDiskFreeSpaceExW(vaultDir_.c_str(), &freeAvail, nullptr, nullptr)) {
+        return freeAvail.QuadPart;
+    }
+    return UINT64_MAX;
+#else
+    std::error_code ec;
+    auto si = fs::space(fs::path(vaultDir_), ec);
+    return ec ? UINT64_MAX : static_cast<uint64_t>(si.available);
+#endif
+}
+
+VaultManager::PruneResult VaultManager::pruneOldestClipsToFreeSpace(
+    uint64_t targetFreeBytes,
+    const std::vector<std::wstring>& excludePaths,
+    uint64_t minBytesToFree,
+    int maxDeletesPerPass
+) {
+    PruneResult res{};
+    std::error_code ec;
+    if (!fs::exists(fs::path(clipsDir_), ec)) return res;
+
+    std::vector<std::wstring> normExcl;
+    for (const auto& ep : excludePaths) {
+        if (ep.empty()) continue;
+        auto w = fs::weakly_canonical(fs::path(ep), ec).wstring();
+        if (w.empty()) w = ep;
+#ifdef _WIN32
+        std::transform(w.begin(), w.end(), w.begin(), ::towlower);
+#endif
+        normExcl.push_back(std::move(w));
+    }
+
+    struct Candidate {
+        std::wstring path;
+        std::wstring name;
+        int64_t sortMs = INT64_MAX;
+        uint64_t sizeBytes = 0;
+    };
+    std::vector<Candidate> candidates;
+
+    for (const auto& entry : fs::directory_iterator(fs::path(clipsDir_), ec)) {
+        if (!entry.is_regular_file()) continue;
+        auto ext = entry.path().extension().wstring();
+        std::transform(ext.begin(), ext.end(), ext.begin(), ::towlower);
+        if (ext != L".mwvault") continue;
+
+        auto normCur = fs::weakly_canonical(entry.path(), ec).wstring();
+        if (normCur.empty()) normCur = entry.path().wstring();
+#ifdef _WIN32
+        std::transform(normCur.begin(), normCur.end(), normCur.begin(), ::towlower);
+#endif
+        bool excluded = false;
+        for (const auto& ex : normExcl) {
+            if (normCur == ex) { excluded = true; break; }
+        }
+        if (excluded) continue;
+
+        Candidate c;
+        c.path = entry.path().wstring();
+        c.name = entry.path().filename().wstring();
+        c.sizeBytes = entry.file_size(ec);
+        if (ec) c.sizeBytes = 0;
+        auto ftime = entry.last_write_time(ec);
+        if (!ec) {
+            c.sortMs = static_cast<int64_t>(ftime.time_since_epoch().count());
+        }
+
+        if (c.sizeBytes >= ClipFileHeader::kByteSize) {
+#ifdef _WIN32
+            HANDLE h = CreateFileW(c.path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (h != INVALID_HANDLE_VALUE) {
+                try {
+                    auto hdrBytes = VaultClipReader::preadExactStatic(h, 0, ClipFileHeader::kByteSize);
+                    auto hdr = ClipFileHeader::parse(hdrBytes.data(), hdrBytes.size());
+                    c.sortMs = hdr.createdUnixMs;
+                } catch (...) {}
+                CloseHandle(h);
+            }
+#else
+            int fd = ::open(entry.path().string().c_str(), O_RDONLY | O_CLOEXEC);
+            if (fd >= 0) {
+                try {
+                    auto hdrBytes = VaultClipReader::preadExactStatic(fd, 0, ClipFileHeader::kByteSize);
+                    auto hdr = ClipFileHeader::parse(hdrBytes.data(), hdrBytes.size());
+                    c.sortMs = hdr.createdUnixMs;
+                } catch (...) {}
+                ::close(fd);
+            }
+#endif
+        }
+        candidates.push_back(std::move(c));
+    }
+
+    std::sort(candidates.begin(), candidates.end(), [](const Candidate& a, const Candidate& b) {
+        if (a.sortMs != b.sortMs) return a.sortMs < b.sortMs;
+        return a.name < b.name;
+    });
+
+    for (const auto& c : candidates) {
+        if (res.deletedCount >= maxDeletesPerPass) break;
+        bool diskTargetMet = (targetFreeBytes == 0) || (availableDiskSpaceBytes() >= targetFreeBytes);
+        bool bytesTargetMet = (minBytesToFree == 0) || (res.freedBytes >= minBytesToFree);
+        if (diskTargetMet && bytesTargetMet) break;
+        try {
+            secureDeleteClip(c.path);
+            res.deletedCount++;
+            res.freedBytes += c.sizeBytes;
+        } catch (...) {
+            continue;
+        }
+    }
+    return res;
 }
 
 bool VaultManager::isPathInsideVault(const std::wstring& candidatePath) const {

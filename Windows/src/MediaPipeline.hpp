@@ -91,6 +91,53 @@ struct SoundEvaluation {
     bool triggered = false;
 };
 
+enum class MicHealthKind {
+    Disabled,
+    Healthy,
+    NoDevice,
+    MutedByOS,
+    ZeroInputGain,
+    DigitalSilenceFlatline
+};
+
+// Distinguishes a dead/muted digital-zero stream (every sample == 0 for >= 2.5s) from a quiet room.
+class DigitalSilenceDetector {
+public:
+    explicit DigitalSilenceDetector(double flatlineThresholdSec = 2.5)
+        : flatlineThresholdSec_(flatlineThresholdSec > 0.5 ? flatlineThresholdSec : 0.5) {}
+
+    void reset() {
+        consecutiveZeroSamples_ = 0;
+    }
+
+    bool observePCM16(const int16_t* samples, size_t count, int sampleRate = 48000) {
+        if (!samples || count == 0 || sampleRate <= 0) return false;
+        bool sawNonZero = false;
+        for (size_t i = 0; i < count; ++i) {
+            if (samples[i] != 0) {
+                sawNonZero = true;
+                break;
+            }
+        }
+        if (sawNonZero) {
+            consecutiveZeroSamples_ = 0;
+            return false;
+        }
+        consecutiveZeroSamples_ += static_cast<int64_t>(count);
+        int64_t threshold = static_cast<int64_t>(flatlineThresholdSec_ * static_cast<double>(sampleRate));
+        return consecutiveZeroSamples_ >= threshold;
+    }
+
+    bool isFlatlineSilent(int sampleRate = 48000) const {
+        int64_t threshold = static_cast<int64_t>(flatlineThresholdSec_ * static_cast<double>(sampleRate));
+        return consecutiveZeroSamples_ >= threshold;
+    }
+
+private:
+    double flatlineThresholdSec_ = 2.5;
+    int64_t consecutiveZeroSamples_ = 0;
+};
+
 // Studio Acoustic Wake Detector (additive to motion detection — NEVER replaces motion!)
 // Uses 1st-order ~85 Hz high-pass filter @ 48 kHz + 50 ms RMS dBFS windows + 2-of-3 window debounce.
 class SoundDetector {
@@ -255,6 +302,8 @@ public:
     bool isCameraOpen() const { return cameraActive_.load(); }
     bool isCameraPermissionDenied() const { return cameraPermissionDenied_.load(); }
     bool isMicOpen() const { return micActive_.load(); }
+    MicHealthKind micHealth() const { return micHealth_.load(); }
+    bool attemptUnmuteAndRestoreMicGain(float targetGain = 0.75f);
     int activeWidth() const { return activeWidth_.load(); }
     int activeHeight() const { return activeHeight_.load(); }
     std::wstring activeSummaryWide() const;
@@ -317,6 +366,7 @@ private:
     std::atomic<bool> cameraActive_{false};
     std::atomic<bool> cameraPermissionDenied_{false};
     std::atomic<bool> micActive_{false};
+    std::atomic<MicHealthKind> micHealth_{MicHealthKind::Healthy};
     std::atomic<bool> sampleAudioEnabled_{true};
     std::atomic<bool> armedForPreRoll_{false};
     std::atomic<int> activeWidth_{1280};
@@ -327,6 +377,7 @@ private:
 
     mutable std::mutex summaryMutex_;
     std::wstring activeSummary_ = L"Initializing camera...";
+    std::wstring activeAudioDeviceId_;
 
     mutable std::mutex previewMutex_;
     BgraFrame latestPreview_;
@@ -352,6 +403,7 @@ public:
     void unloadClip();
 
     bool hasClipLoaded() const { return clipLoaded_.load(); }
+    std::wstring loadedClipPath() const;
     double durationSeconds() const { return durationSec_.load(); }
     double currentSeconds() const { return currentSec_.load(); }
     bool isPlaying() const { return isPlaying_.load(); }
@@ -392,6 +444,7 @@ private:
     mutable std::mutex frameMutex_;
     BgraFrame currentFrame_;
     uint64_t frameSeq_ = 0;
+    std::wstring loadedClipPath_;
 
     std::thread playerThread_;
 };

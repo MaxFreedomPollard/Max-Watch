@@ -240,7 +240,7 @@ void verifyZeroNetworkDllImportsInCurrentExecutable() {
 
 int runAutomatedSelfTest(const std::wstring& scratchDir) {
     try {
-        std::cout << "=== Max Watch Windows 16-Stage Automated Verification Suite ===" << std::endl;
+        std::cout << "=== Max Watch Windows 20-Stage Automated Verification Suite ===" << std::endl;
 
         std::filesystem::path rootPath = scratchDir.empty()
             ? (std::filesystem::temp_directory_path() / L"MaxWatch_SelfTest")
@@ -258,7 +258,7 @@ int runAutomatedSelfTest(const std::wstring& scratchDir) {
         // ---------------------------------------------------------------------
         // Stage 1: RFC 7748 X25519 Vectors & Vault Initialization (Starts LOCKED)
         // ---------------------------------------------------------------------
-        std::cout << "[1/16] Verifying RFC 7748 X25519 vectors & Vault initialization (starts LOCKED)..." << std::endl;
+        std::cout << "[1/20] Verifying RFC 7748 X25519 vectors & Vault initialization (starts LOCKED)..." << std::endl;
         {
             auto alicePrivVec = hexToBytes("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a");
             auto bobPrivVec   = hexToBytes("5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb");
@@ -290,7 +290,7 @@ int runAutomatedSelfTest(const std::wstring& scratchDir) {
         // ---------------------------------------------------------------------
         // Stage 2: Record Clip #1 WHILE LOCKED + Simulated Hard Power Cut
         // ---------------------------------------------------------------------
-        std::cout << "[2/16] Recording 1280x720 H.264+AAC Clip #1 WHILE LOCKED + simulating sudden power loss..." << std::endl;
+        std::cout << "[2/20] Recording 1280x720 H.264+AAC Clip #1 WHILE LOCKED + simulating sudden power loss..." << std::endl;
         std::wstring powerCutClipPath;
         {
             auto clipWriter = vault.createClipWriter(1280, 720, true);
@@ -319,7 +319,7 @@ int runAutomatedSelfTest(const std::wstring& scratchDir) {
         // ---------------------------------------------------------------------
         // Stage 3: Record Clip #2 WHILE LOCKED + Clean Exit Save + Zero Plaintext Check
         // ---------------------------------------------------------------------
-        std::cout << "[3/16] Recording Clip #2 WHILE LOCKED + verifying clean exit flush & zero disk plaintext..." << std::endl;
+        std::cout << "[3/20] Recording Clip #2 WHILE LOCKED + verifying clean exit flush & zero disk plaintext..." << std::endl;
         std::wstring cleanClipPath;
         {
             auto clipWriter = vault.createClipWriter(1280, 720, true);
@@ -344,7 +344,7 @@ int runAutomatedSelfTest(const std::wstring& scratchDir) {
         // ---------------------------------------------------------------------
         // Stage 4: Unlock Vault & Verify Power-Cut Recovery + Clean Finalization
         // ---------------------------------------------------------------------
-        std::cout << "[4/16] Unlocking vault & verifying power-cut tail recovery + clean-exit metadata..." << std::endl;
+        std::cout << "[4/20] Unlocking vault & verifying power-cut tail recovery + clean-exit metadata..." << std::endl;
         checkTrue(vault.unlock("initial-pass-1234"), "Valid vault password must unlock");
         checkTrue(vault.isUnlocked(), "Vault must report unlocked");
 
@@ -366,7 +366,7 @@ int runAutomatedSelfTest(const std::wstring& scratchDir) {
         // ---------------------------------------------------------------------
         // Stage 5: Zero-Disk-Plaintext RAM Playback (1x / 4x / 12x) & Fast Ball Scrubbing
         // ---------------------------------------------------------------------
-        std::cout << "[5/16] Verifying zero-disk-plaintext RAM playback (1x / 4x / 12x) & fast ball scrubbing..." << std::endl;
+        std::cout << "[5/20] Verifying zero-disk-plaintext RAM playback (1x / 4x / 12x) & fast ball scrubbing..." << std::endl;
         {
             // Verify both power-cut recovered clip AND clean clip open & decode in RAM!
             for (const std::wstring& targetClip : {powerCutClipPath, cleanClipPath}) {
@@ -421,7 +421,7 @@ int runAutomatedSelfTest(const std::wstring& scratchDir) {
         // ---------------------------------------------------------------------
         // Stage 6: Save & Next External .MP4 Export + Inside-Vault Guard
         // ---------------------------------------------------------------------
-        std::cout << "[6/16] Verifying Save & Next external .mp4 export & independent Media Foundation decode..." << std::endl;
+        std::cout << "[6/20] Verifying Save & Next external .mp4 export & independent Media Foundation decode..." << std::endl;
         {
             bool insideVaultBlocked = false;
             try {
@@ -440,7 +440,7 @@ int runAutomatedSelfTest(const std::wstring& scratchDir) {
         // ---------------------------------------------------------------------
         // Stage 7: O(1) Vault Password Rotation
         // ---------------------------------------------------------------------
-        std::cout << "[7/16] Verifying O(1) Curve25519 private-key re-wrap password rotation..." << std::endl;
+        std::cout << "[7/20] Verifying O(1) Curve25519 private-key re-wrap password rotation..." << std::endl;
         {
             vault.changePassword("initial-pass-1234", "rotated-pass-5678");
             vault.lock();
@@ -454,7 +454,7 @@ int runAutomatedSelfTest(const std::wstring& scratchDir) {
         // ---------------------------------------------------------------------
         // Stage 8: Delete & Next Secure 128 KB Zero-Wipe
         // ---------------------------------------------------------------------
-        std::cout << "[8/16] Verifying Delete & Next secure zero-wipe deletion..." << std::endl;
+        std::cout << "[8/20] Verifying Delete & Next secure zero-wipe deletion..." << std::endl;
         {
             vault.secureDeleteClip(powerCutClipPath);
             checkTrue(!std::filesystem::exists(powerCutClipPath), "Zero-wiped clip must be unlinked from disk");
@@ -464,7 +464,7 @@ int runAutomatedSelfTest(const std::wstring& scratchDir) {
         // ---------------------------------------------------------------------
         // Stage 9: Unambiguous International Timestamp Format & NV12 Pixel Burn-In
         // ---------------------------------------------------------------------
-        std::cout << "[9/16] Verifying unambiguous bottom-left timestamp format & NV12 pixel burn-in..." << std::endl;
+        std::cout << "[9/20] Verifying unambiguous bottom-left timestamp format & NV12 pixel burn-in..." << std::endl;
         {
             const int64_t sampleMs = 1763194534000LL; // Nov 2025/2026 sample epoch
             std::string s12 = ClipTimestampFormatter::formatExplicitUtf8(sampleMs, true);
@@ -502,7 +502,7 @@ int runAutomatedSelfTest(const std::wstring& scratchDir) {
         // ---------------------------------------------------------------------
         // Stage 10: Audio OFF (Silent Video-Only) Recording & Multi-Speed Playback
         // ---------------------------------------------------------------------
-        std::cout << "[10/16] Verifying Audio OFF (hasAudio == false) video-only recording & playback..." << std::endl;
+        std::cout << "[10/20] Verifying Audio OFF (hasAudio == false) video-only recording & playback..." << std::endl;
         {
             vault.lock();
             std::wstring silentClipPath;
@@ -533,7 +533,7 @@ int runAutomatedSelfTest(const std::wstring& scratchDir) {
         // ---------------------------------------------------------------------
         // Stage 11: MotionDetector Curve, Global Brightness Immunity & 2-Hit Trigger
         // ---------------------------------------------------------------------
-        std::cout << "[11/16] Verifying MotionDetector studio curve, global brightness immunity & 2-hit debounce..." << std::endl;
+        std::cout << "[11/20] Verifying MotionDetector studio curve, global brightness immunity & 2-hit debounce..." << std::endl;
         {
             MotionDetector md;
             md.setSensitivityPercent(100.0);
@@ -579,7 +579,7 @@ int runAutomatedSelfTest(const std::wstring& scratchDir) {
         // ---------------------------------------------------------------------
         // Stage 12: Cross-Platform macOS CryptoKit MWV1 Vault Unlock & Decryption
         // ---------------------------------------------------------------------
-        std::cout << "[12/16] Verifying byte-for-byte macOS CryptoKit MWV1 cross-platform vault compatibility..." << std::endl;
+        std::cout << "[12/20] Verifying byte-for-byte macOS CryptoKit MWV1 cross-platform vault compatibility..." << std::endl;
         {
             std::filesystem::create_directories(crossOsPath / L"Clips", ec);
             const std::string macManifestJson =
@@ -617,7 +617,7 @@ int runAutomatedSelfTest(const std::wstring& scratchDir) {
         // ---------------------------------------------------------------------
         // Stage 13: SleepAndLockManager Anti-Sleep & WTS_SESSION_LOCK Auto-Lock
         // ---------------------------------------------------------------------
-        std::cout << "[13/16] Verifying Modern Standby anti-sleep request & Win+L screen-lock vault auto-lock..." << std::endl;
+        std::cout << "[13/20] Verifying Modern Standby anti-sleep request & Win+L screen-lock vault auto-lock..." << std::endl;
         {
             if (!vault.isUnlocked()) {
                 checkTrue(vault.unlock("rotated-pass-5678") || vault.unlock("initial-pass-1234"), "Unlock vault for Stage 13 failed");
@@ -651,14 +651,14 @@ int runAutomatedSelfTest(const std::wstring& scratchDir) {
         // ---------------------------------------------------------------------
         // Stage 14: PE Import Table Audit - Zero Network Socket / HTTP DLLs
         // ---------------------------------------------------------------------
-        std::cout << "[14/16] Auditing PE Import Table for 100% offline zero-network guarantee..." << std::endl;
+        std::cout << "[14/20] Auditing PE Import Table for 100% offline zero-network guarantee..." << std::endl;
         verifyZeroNetworkDllImportsInCurrentExecutable();
 #endif
 
         // ---------------------------------------------------------------------
         // Stage 15: Additive SoundDetector (HPF, 50ms dBFS, 2-of-3 Debounce) & Checkpoints
         // ---------------------------------------------------------------------
-        std::cout << "[15/16] Verifying additive SoundDetector (85 Hz HPF, 2-of-3 debounce) & pop-up checkpoints..." << std::endl;
+        std::cout << "[15/20] Verifying additive SoundDetector (85 Hz HPF, 2-of-3 debounce) & pop-up checkpoints..." << std::endl;
         {
             const auto& cps = SoundSensitivityCheckpoint::all();
             checkTrue(cps.size() == 5, "Expected 5 sound-level example checkpoints");
@@ -724,7 +724,7 @@ int runAutomatedSelfTest(const std::wstring& scratchDir) {
         // ---------------------------------------------------------------------
         // Stage 16: Default-ON Max Brightness When Locked & Adaptive Night Contrast
         // ---------------------------------------------------------------------
-        std::cout << "[16/16] Verifying default-ON Max Brightness When Locked restoration & night motion contrast..." << std::endl;
+        std::cout << "[16/20] Verifying default-ON Max Brightness When Locked restoration & night motion contrast..." << std::endl;
         {
             class MockBrightnessBackend final : public IDisplayBrightnessBackend {
             public:
@@ -822,8 +822,204 @@ int runAutomatedSelfTest(const std::wstring& scratchDir) {
             checkTrue(nr2.triggered, "Second consecutive low-contrast night silhouette frame MUST trigger motion in dark room");
         }
 
+        // ---------------------------------------------------------------------
+        // Stage 17: DigitalSilenceDetector Flatline vs Quiet Ambient Room
+        // ---------------------------------------------------------------------
+        std::cout << "[17/20] Verifying DigitalSilenceDetector (>=2.5s exact-zero flatline vs quiet room)..." << std::endl;
+        {
+            DigitalSilenceDetector dsd(2.5);
+            std::vector<int16_t> zeros(24000, 0); // 0.5s @ 48 kHz
+            // 2.0s of zeros should not trip 2.5s threshold yet
+            for (int i = 0; i < 4; ++i) {
+                checkTrue(!dsd.observePCM16(zeros.data(), zeros.size(), 48000), "2.0s silence should not trip 2.5s flatline detector");
+            }
+            // Quiet room with single LSB thermal noise resets detector immediately
+            std::vector<int16_t> quietRoom(24000, 0);
+            quietRoom[1234] = 2;
+            checkTrue(!dsd.observePCM16(quietRoom.data(), quietRoom.size(), 48000), "Quiet room with non-zero sample must reset flatline detector");
+            checkTrue(!dsd.isFlatlineSilent(48000), "Detector must clear flatline state on non-zero audio");
+
+            // Continuous 2.5s of exact zeros MUST trip flatline alarm
+            for (int i = 0; i < 4; ++i) {
+                checkTrue(!dsd.observePCM16(zeros.data(), zeros.size(), 48000), "Pre-threshold silence chunk tripped too early");
+            }
+            checkTrue(dsd.observePCM16(zeros.data(), zeros.size(), 48000), "2.5s of exact digital zeros MUST trip flatline detector");
+            checkTrue(dsd.isFlatlineSilent(48000), "isFlatlineSilent must report true after 2.5s of exact zeros");
+
+            // Resuming real non-zero signal clears flatline immediately
+            checkTrue(!dsd.observePCM16(quietRoom.data(), quietRoom.size(), 48000), "Real audio resuming must clear flatline");
+            checkTrue(!dsd.isFlatlineSilent(48000), "isFlatlineSilent must be false after audio resumes");
+        }
+
+#ifdef _WIN32
+        // ---------------------------------------------------------------------
+        // Stage 18: Audio Clock-Skew & Mid-Clip Stall Survival (Real Audio Verified)
+        // ---------------------------------------------------------------------
+        std::cout << "[18/20] Verifying audio clock-skew (+5000s epoch) & mid-clip stall survival with real AAC energy..." << std::endl;
+        {
+            vault.lock();
+            std::wstring skewedClipPath;
+            {
+                auto cw = vault.createClipWriter(640, 360, true);
+                skewedClipPath = cw->filePath();
+                auto sw = std::make_unique<VaultSegmentWriter>(std::move(cw), 640, 360, true);
+
+                const int w = 640, h = 360, fps = 30;
+                const int totalFrames = 3 * fps;
+                std::vector<uint8_t> nv12;
+                std::vector<int16_t> pcmChunk(1600, 0);
+                const int64_t skewedAudioBase100ns = 5000LL * 10000000LL; // +5000s clock-domain offset
+
+                for (int f = 0; f < totalFrames; ++f) {
+                    generateSyntheticMovingNV12Frame(nv12, w, h, f);
+                    int64_t vPts = (static_cast<int64_t>(f) * 10000000LL) / fps;
+                    sw->appendNV12Frame(
+                        nv12.data(), w,
+                        nv12.data() + static_cast<size_t>(w) * h, w,
+                        w, h, vPts, 1763196000000LL + (static_cast<int64_t>(f) * 1000LL) / fps
+                    );
+                    // Simulate a 0.6s audio stall between f=18 and f=36, then real 440Hz tone resumes!
+                    bool inStall = (f >= 18 && f < 36);
+                    if (!inStall) {
+                        for (size_t s = 0; s < pcmChunk.size(); ++s) {
+                            double t = static_cast<double>(f * 1600 + static_cast<int>(s)) / 48000.0;
+                            pcmChunk[s] = static_cast<int16_t>(std::sin(t * 2.0 * 3.141592653589793 * 440.0) * 9000.0);
+                        }
+                        sw->appendAudioPCM16Mono48k(pcmChunk.data(), pcmChunk.size(), skewedAudioBase100ns + vPts);
+                    }
+                    std::this_thread::sleep_for(std::chrono::milliseconds(4));
+                }
+                sw->stopAndFinalizeSynchronously(4.0);
+            }
+
+            checkTrue(vault.unlock("rotated-pass-5678"), "Unlock for Stage 18 skewed-clock test failed");
+            std::wstring exportedSkewed = vault.exportClipToDirectory(skewedClipPath, exportPath.wstring());
+            verifyExportedMp4DecodesIndependently(exportedSkewed, 640, 360, true);
+
+            // Decode audio PCM from exported MP4 via Media Foundation and confirm real non-zero energy survived!
+            ComPtr<IMFSourceReader> aReader;
+            checkTrue(SUCCEEDED(MFCreateSourceReaderFromURL(exportedSkewed.c_str(), nullptr, &aReader)) && aReader != nullptr,
+                      "Failed to open skewed-clock exported MP4 for audio PCM verification");
+            constexpr DWORD kFirstAudio = static_cast<DWORD>(MF_SOURCE_READER_FIRST_AUDIO_STREAM);
+            ComPtr<IMFMediaType> pcmOut;
+            MFCreateMediaType(&pcmOut);
+            pcmOut->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Audio);
+            pcmOut->SetGUID(MF_MT_SUBTYPE, MFAudioFormat_PCM);
+            pcmOut->SetUINT32(MF_MT_AUDIO_BITS_PER_SAMPLE, 16);
+            checkTrue(SUCCEEDED(aReader->SetCurrentMediaType(kFirstAudio, nullptr, pcmOut.Get())),
+                      "Failed to configure 16-bit PCM output on skewed-clock MP4");
+
+            int32_t peakAbs = 0;
+            size_t decodedSamples = 0;
+            for (int tries = 0; tries < 250; ++tries) {
+                DWORD streamIdx = 0, flags = 0;
+                LONGLONG ts = 0;
+                ComPtr<IMFSample> smp;
+                if (FAILED(aReader->ReadSample(kFirstAudio, 0, &streamIdx, &flags, &ts, &smp))) break;
+                if (flags & MF_SOURCE_READERF_ENDOFSTREAM) break;
+                if (!smp) continue;
+                ComPtr<IMFMediaBuffer> buf;
+                if (SUCCEEDED(smp->ConvertToContiguousBuffer(&buf)) && buf) {
+                    BYTE* p = nullptr;
+                    DWORD cb = 0;
+                    if (SUCCEEDED(buf->Lock(&p, nullptr, &cb)) && p && cb >= 2) {
+                        const auto* s16 = reinterpret_cast<const int16_t*>(p);
+                        size_t n = cb / sizeof(int16_t);
+                        decodedSamples += n;
+                        for (size_t i = 0; i < n; ++i) {
+                            int32_t v = std::abs(static_cast<int32_t>(s16[i]));
+                            if (v > peakAbs) peakAbs = v;
+                        }
+                        buf->Unlock();
+                    }
+                }
+            }
+            checkTrue(decodedSamples > 24000, "Skewed-clock MP4 decoded too few PCM audio samples: " + std::to_string(decodedSamples));
+            checkTrue(peakAbs > 1500, "Skewed-clock MP4 audio collapsed to silence (peak=" + std::to_string(peakAbs) + ")");
+
+            // -----------------------------------------------------------------
+            // Stage 19: Verified Save-and-Delete-from-Vault & Inside-Vault Guard
+            // -----------------------------------------------------------------
+            std::cout << "[19/20] Verifying Save & Remove from Vault + Save As inside-vault rejection..." << std::endl;
+            {
+                bool saveAsInsideBlocked = false;
+                try {
+                    std::wstring badDest = (std::filesystem::path(vault.clipsDirectoryPath()) / L"evil.mp4").wstring();
+                    vault.exportClipAsMP4(skewedClipPath, badDest);
+                } catch (const VaultException&) {
+                    saveAsInsideBlocked = true;
+                }
+                checkTrue(saveAsInsideBlocked, "exportClipAsMP4 MUST reject destination inside Vault directory");
+
+                int beforeCount = vault.countVaultClips();
+                std::wstring saveAsDest = (exportPath / L"verified_save_as_copy.mp4").wstring();
+                vault.exportClipAsMP4(skewedClipPath, saveAsDest);
+                checkTrue(std::filesystem::exists(saveAsDest) && std::filesystem::file_size(saveAsDest) > 4096,
+                          "Verified Save As MP4 file missing or empty");
+                vault.secureDeleteClip(skewedClipPath);
+                checkTrue(!std::filesystem::exists(skewedClipPath), "Saved clip must be removed from vault after verified export");
+                checkTrue(vault.countVaultClips() == beforeCount - 1, "Vault clip count must decrement by 1 after Save & Remove");
+                verifyExportedMp4DecodesIndependently(saveAsDest, 640, 360, true);
+            }
+        }
+#else
+        std::cout << "[18/20] Skipped Win32 Media Foundation skewed-clock test on non-Windows host." << std::endl;
+        std::cout << "[19/20] Skipped Win32 verified Save-and-Remove test on non-Windows host." << std::endl;
+#endif
+
+        // ---------------------------------------------------------------------
+        // Stage 20: Locked-Vault Auto-Prune Oldest Clips & O(1) Fast Listing
+        // ---------------------------------------------------------------------
+        std::cout << "[20/20] Verifying locked-vault oldest-clip pruning (protecting active clip) & O(1) finalized listing..." << std::endl;
+        {
+            const std::filesystem::path pruneVaultDir = rootPath / L"PruneVault";
+            VaultManager pruneVault(pruneVaultDir.wstring());
+            pruneVault.initializeVault("prune-pass-1234");
+            checkTrue(!pruneVault.isUnlocked(), "PruneVault must start strictly LOCKED");
+
+            auto writeDummyClip = [&](uint64_t payloadBytes) -> std::wstring {
+                auto cw = pruneVault.createClipWriter(640, 360, false);
+                std::wstring p = cw->filePath();
+                std::vector<uint8_t> initSeg(256, 0x41);
+                std::vector<uint8_t> mediaSeg(static_cast<size_t>(payloadBytes), 0x42);
+                cw->appendSegment(initSeg, VaultSegmentKind::Initialization);
+                cw->appendSegment(mediaSeg, VaultSegmentKind::MediaFragment);
+                cw->finalizeAndClose(4.5, true);
+                return p;
+            };
+
+            std::wstring clipOldest = writeDummyClip(48 * 1024);
+            std::this_thread::sleep_for(std::chrono::milliseconds(40));
+            std::wstring clipMiddle = writeDummyClip(48 * 1024);
+            std::this_thread::sleep_for(std::chrono::milliseconds(40));
+            std::wstring clipNewestProtected = writeDummyClip(48 * 1024);
+
+            checkTrue(pruneVault.countVaultClips() == 3, "Expected 3 clips before pruning");
+            checkTrue(!pruneVault.isUnlocked(), "PruneVault must remain LOCKED during auto-prune");
+
+            // Prune oldest clips to free at least 60 KB while strictly protecting clipNewestProtected
+            auto pr = pruneVault.pruneOldestClipsToFreeSpace(
+                UINT64_MAX,
+                {clipNewestProtected},
+                60ULL * 1024ULL,
+                10
+            );
+            checkTrue(pr.deletedCount == 2, "Expected oldest 2 clips pruned (got " + std::to_string(pr.deletedCount) + ")");
+            checkTrue(!std::filesystem::exists(clipOldest), "Oldest clip must be deleted first");
+            checkTrue(!std::filesystem::exists(clipMiddle), "Second oldest clip must be deleted to satisfy target free bytes");
+            checkTrue(std::filesystem::exists(clipNewestProtected), "Protected active/newest clip MUST NEVER be pruned");
+
+            // Verify O(1) finalized summary listing reads metadata cleanly on remaining clip
+            checkTrue(pruneVault.unlock("prune-pass-1234"), "Unlock PruneVault failed");
+            auto sums = pruneVault.listSummaries();
+            checkTrue(sums.size() == 1, "Expected exactly 1 surviving clip summary");
+            checkTrue(sums[0].cleanlyFinalized && std::abs(sums[0].estimatedDurationSeconds - 4.5) < 0.05,
+                      "O(1) finalized summary duration mismatch");
+            checkTrue(pruneVault.availableDiskSpaceBytes() > 0, "availableDiskSpaceBytes must return > 0");
+        }
+
         std::filesystem::remove_all(rootPath, ec);
-        std::cout << "=== ALL 16 WINDOWS AUTOMATED VERIFICATION STAGES PASSED 100% ===" << std::endl;
+        std::cout << "=== ALL 20 WINDOWS AUTOMATED VERIFICATION STAGES PASSED 100% ===" << std::endl;
         return 0;
     } catch (const std::exception& ex) {
         std::cerr << "\n[SELFTEST FAILED] " << ex.what() << std::endl;

@@ -5,7 +5,7 @@ ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 BUILD_DIR="$ROOT_DIR/build"
 DEV_DIR="$BUILD_DIR/DeveloperID"
 APP_PATH="$DEV_DIR/Max Watch.app"
-VERSION="1.4.0"
+VERSION="1.5.0"
 DMG_PATH="$DEV_DIR/Max-Watch-$VERSION.dmg"
 PKG_UNSIGNED="$DEV_DIR/Max-Watch-$VERSION-component.pkg"
 PKG_PATH="$DEV_DIR/Max-Watch-$VERSION.pkg"
@@ -13,7 +13,10 @@ PKG_PATH="$DEV_DIR/Max-Watch-$VERSION.pkg"
 APP_SIGN_ID="Developer ID Application: MAX FREEDOMMOUSSA POLLARD (9M5WZ2C3V6)"
 INST_SIGN_ID="Developer ID Installer: MAX FREEDOMMOUSSA POLLARD (9M5WZ2C3V6)"
 
-KEY_FILE="/Users/max/.appstoreconnect/private_keys/AuthKey_2K68Y89NCH.p8"
+KEY_FILE="${HOME}/.appstoreconnect/private_keys/AuthKey_2K68Y89NCH.p8"
+if [ ! -f "$KEY_FILE" ] && [ -f "/Users/max/.appstoreconnect/private_keys/AuthKey_2K68Y89NCH.p8" ]; then
+  KEY_FILE="/Users/max/.appstoreconnect/private_keys/AuthKey_2K68Y89NCH.p8"
+fi
 KEY_ID="2K68Y89NCH"
 ISSUER_ID="71def431-23db-4694-aaad-f179223eb493"
 

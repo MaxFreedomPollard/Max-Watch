@@ -292,6 +292,18 @@ public:
     std::wstring exportClipToDirectory(const std::wstring& clipPath, const std::wstring& directoryPath);
     void exportClipAsMP4(const std::wstring& clipPath, const std::wstring& destinationPath);
 
+    struct PruneResult {
+        int deletedCount = 0;
+        uint64_t freedBytes = 0;
+    };
+    uint64_t availableDiskSpaceBytes() const;
+    PruneResult pruneOldestClipsToFreeSpace(
+        uint64_t targetFreeBytes,
+        const std::vector<std::wstring>& excludePaths = {},
+        uint64_t minBytesToFree = 0,
+        int maxDeletesPerPass = 64
+    );
+
     bool isPathInsideVault(const std::wstring& candidatePath) const;
 
 private:

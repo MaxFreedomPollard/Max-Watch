@@ -307,10 +307,15 @@ final class VaultSegmentWriter: NSObject, AVAssetWriterDelegate {
     private var hasAppendedVideoFrame = false
     private var isFinishing = false
     private var firstVideoPTS: CMTime = .invalid
+    private var audioClockBase: CMTime = .invalid
     private var latestVideoRelativePTS: CMTime = .zero
     private var latestAudioRelativePTS: CMTime = .invalid
-    private var emittedSegmentCount: Int = 0
+    private var lastRealAudioAppendedAt: Date = .distantPast
     private var writerError: Error?
+    private var didNotifyWriteError = false
+
+    /// Invoked on the main queue immediately if segment encryption, disk I/O, or AVAssetWriter fails mid-clip.
+    var onWriteError: ((Error) -> Void)?
 
     init(clipWriter: VaultClipFileWriter, width: Int, height: Int, hasAudio: Bool) throws {
         self.clipWriter = clipWriter
@@ -450,7 +455,7 @@ final class VaultSegmentWriter: NSObject, AVAssetWriterDelegate {
             }
 
             var spins = 0
-            while !vIn.isReadyForMoreMediaData && spins < 25 && !isFinishing {
+            while !vIn.isReadyForMoreMediaData && spins < 10 && !isFinishing && writer.status == .writing {
                 Thread.sleep(forTimeInterval: 0.001)
                 spins += 1
             }
@@ -480,11 +485,19 @@ final class VaultSegmentWriter: NSObject, AVAssetWriterDelegate {
                         break
                     }
                     audioIndex += 1
+                    let effectivePTS: CMTime
                     if latestAudioRelativePTS.isValid && CMTimeCompare(aRel, latestAudioRelativePTS) < 0 {
-                        continue
+                        let overlap = CMTimeGetSeconds(CMTimeSubtract(latestAudioRelativePTS, aRel))
+                        if overlap <= 0.08 {
+                            effectivePTS = latestAudioRelativePTS
+                        } else {
+                            continue
+                        }
+                    } else {
+                        effectivePTS = aRel
                     }
                     var aSpins = 0
-                    while !aIn.isReadyForMoreMediaData && aSpins < 20 && !isFinishing {
+                    while !aIn.isReadyForMoreMediaData && aSpins < 8 && !isFinishing && writer.status == .writing {
                         Thread.sleep(forTimeInterval: 0.001)
                         aSpins += 1
                     }
@@ -492,11 +505,15 @@ final class VaultSegmentWriter: NSObject, AVAssetWriterDelegate {
                        let pcmSB = Self.makePCMSampleBuffer(
                            pcmData: chunk.pcmData,
                            sampleCount: chunk.sampleCount,
-                           startTime: aRel
+                           startTime: effectivePTS
                        ) {
                         if aIn.append(pcmSB) {
+                            if !audioClockBase.isValid {
+                                audioClockBase = firstVideoPTS
+                            }
                             let dur = CMTime(value: CMTimeValue(chunk.sampleCount), timescale: 48_000)
-                            latestAudioRelativePTS = CMTimeAdd(aRel, dur)
+                            latestAudioRelativePTS = CMTimeAdd(effectivePTS, dur)
+                            lastRealAudioAppendedAt = Date()
                         }
                     }
                 }
@@ -511,11 +528,19 @@ final class VaultSegmentWriter: NSObject, AVAssetWriterDelegate {
                 guard chunk.pts.isValid else { continue }
                 let aRel = CMTimeSubtract(chunk.pts, firstVideoPTS)
                 guard aRel >= .zero else { continue }
+                let effectivePTS: CMTime
                 if latestAudioRelativePTS.isValid && CMTimeCompare(aRel, latestAudioRelativePTS) < 0 {
-                    continue
+                    let overlap = CMTimeGetSeconds(CMTimeSubtract(latestAudioRelativePTS, aRel))
+                    if overlap <= 0.08 {
+                        effectivePTS = latestAudioRelativePTS
+                    } else {
+                        continue
+                    }
+                } else {
+                    effectivePTS = aRel
                 }
                 var aSpins = 0
-                while !aIn.isReadyForMoreMediaData && aSpins < 15 && !isFinishing {
+                while !aIn.isReadyForMoreMediaData && aSpins < 8 && !isFinishing && writer.status == .writing {
                     Thread.sleep(forTimeInterval: 0.001)
                     aSpins += 1
                 }
@@ -523,11 +548,15 @@ final class VaultSegmentWriter: NSObject, AVAssetWriterDelegate {
                    let pcmSB = Self.makePCMSampleBuffer(
                        pcmData: chunk.pcmData,
                        sampleCount: chunk.sampleCount,
-                       startTime: aRel
+                       startTime: effectivePTS
                    ) {
                     if aIn.append(pcmSB) {
+                        if !audioClockBase.isValid {
+                            audioClockBase = firstVideoPTS
+                        }
                         let dur = CMTime(value: CMTimeValue(chunk.sampleCount), timescale: 48_000)
-                        latestAudioRelativePTS = CMTimeAdd(aRel, dur)
+                        latestAudioRelativePTS = CMTimeAdd(effectivePTS, dur)
+                        lastRealAudioAppendedAt = Date()
                     }
                 }
             }
@@ -630,14 +659,21 @@ final class VaultSegmentWriter: NSObject, AVAssetWriterDelegate {
             }
         }
 
-        // Audio gap watchdog: if an audio track was attached and the mic drops/stalls > 0.35s,
-        // feed silent 48kHz PCM so fMP4 1-second segments continue flushing on schedule!
+        if let wErr = writer.error ?? writerError {
+            notifyWriteErrorOnceOnQueue(wErr)
+            return
+        }
+
+        // Audio gap watchdog: if an audio track was attached and real mic audio has genuinely stalled > 0.45s,
+        // feed silent 48kHz PCM so fMP4 1-second segments continue flushing on schedule WITHOUT permanently
+        // starving later real audio buffers if the mic resumes or has clock skew!
         if let aIn = audioInput, aIn.isReadyForMoreMediaData {
             let audioPos = latestAudioRelativePTS.isValid ? latestAudioRelativePTS : .zero
             let gap = CMTimeGetSeconds(CMTimeSubtract(relPTS, audioPos))
-            if gap > 0.35 {
+            let wallSinceRealAudio = Date().timeIntervalSince(lastRealAudioAppendedAt)
+            if gap > 0.45 && (lastRealAudioAppendedAt == .distantPast || wallSinceRealAudio > 0.45) {
                 let fillStart = audioPos
-                let fillSeconds = min(0.25, gap - 0.10)
+                let fillSeconds = min(0.25, gap - 0.15)
                 if fillSeconds >= 0.02,
                    let silence = Self.makeSilentPCMSampleBuffer(startTime: fillStart, durationSeconds: fillSeconds) {
                     if aIn.append(silence) {
@@ -722,25 +758,80 @@ final class VaultSegmentWriter: NSObject, AVAssetWriterDelegate {
         guard !isFinishing,
               sessionStarted,
               firstVideoPTS.isValid,
-              let writer = assetWriter,
-              writer.status == .writing,
-              let aIn = audioInput,
-              aIn.isReadyForMoreMediaData else { return }
+              let writer = assetWriter else { return }
+
+        if writer.status != .writing {
+            if let err = writer.error ?? writerError {
+                notifyWriteErrorOnceOnQueue(err)
+            }
+            return
+        }
+
+        guard let aIn = audioInput, aIn.isReadyForMoreMediaData else { return }
 
         let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
         guard pts.isValid else { return }
 
-        let relPTS = CMTimeSubtract(pts, firstVideoPTS)
-        guard relPTS >= .zero else { return }
+        // Synchronize audio timeline robustly even if camera and microphone use slightly skewed
+        // or different hardware clock epochs (Bluetooth, USB mics, Continuity Camera, post-sleep).
+        if !audioClockBase.isValid {
+            let rawRel = CMTimeSubtract(pts, firstVideoPTS)
+            let rawSec = CMTimeGetSeconds(rawRel)
+            let curAudioPos = latestAudioRelativePTS.isValid ? latestAudioRelativePTS : .zero
+            if rawSec.isFinite && rawSec >= -0.05 && rawSec <= 0.30 && CMTimeCompare(max(.zero, rawRel), curAudioPos) >= 0 {
+                audioClockBase = firstVideoPTS
+            } else {
+                // Re-anchor audio onto the active video/audio timeline so real mic audio is never dropped!
+                let anchor = latestAudioRelativePTS.isValid ? latestAudioRelativePTS : latestVideoRelativePTS
+                audioClockBase = CMTimeSubtract(pts, anchor)
+            }
+        }
+
+        var relPTS = CMTimeSubtract(pts, audioClockBase)
+        if CMTimeCompare(relPTS, .zero) < 0 {
+            let lag = CMTimeGetSeconds(CMTimeSubtract(.zero, relPTS))
+            if lag > 0.08 {
+                let anchor = latestAudioRelativePTS.isValid ? latestAudioRelativePTS : .zero
+                audioClockBase = CMTimeSubtract(pts, anchor)
+                relPTS = anchor
+            } else {
+                relPTS = .zero
+            }
+        }
+
         if latestAudioRelativePTS.isValid && CMTimeCompare(relPTS, latestAudioRelativePTS) < 0 {
-            return
+            let behind = CMTimeGetSeconds(CMTimeSubtract(latestAudioRelativePTS, relPTS))
+            if behind <= 0.08 {
+                // Minor overlap/jitter: clamp forward cleanly instead of dropping the whole audio buffer
+                relPTS = latestAudioRelativePTS
+            } else {
+                // Watchdog silence or clock jump pushed latestAudioRelativePTS ahead of real audio:
+                // re-anchor onto latestAudioRelativePTS so real mic audio immediately resumes!
+                audioClockBase = CMTimeSubtract(pts, latestAudioRelativePTS)
+                relPTS = latestAudioRelativePTS
+            }
         }
 
         if let retimed = Self.retimeSampleBuffer(sampleBuffer, newPTS: relPTS) {
             if aIn.append(retimed) {
                 let dur = CMSampleBufferGetDuration(retimed)
-                latestAudioRelativePTS = dur.isValid ? CMTimeAdd(relPTS, dur) : relPTS
+                latestAudioRelativePTS = (dur.isValid && CMTimeGetSeconds(dur) > 0) ? CMTimeAdd(relPTS, dur) : relPTS
+                lastRealAudioAppendedAt = Date()
+            } else if let err = writer.error {
+                notifyWriteErrorOnceOnQueue(err)
             }
+        }
+    }
+
+    private func notifyWriteErrorOnceOnQueue(_ error: Error) {
+        if writerError == nil {
+            writerError = error
+        }
+        guard !didNotifyWriteError else { return }
+        didNotifyWriteError = true
+        let cb = onWriteError
+        DispatchQueue.main.async {
+            cb?(error)
         }
     }
 
@@ -820,7 +911,7 @@ final class VaultSegmentWriter: NSObject, AVAssetWriterDelegate {
             try clipWriter.appendSegment(segmentData, kind: kind)
         } catch {
             writerQueue.async { [weak self] in
-                self?.writerError = error
+                self?.notifyWriteErrorOnceOnQueue(error)
             }
         }
     }

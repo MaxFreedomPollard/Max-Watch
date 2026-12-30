@@ -195,6 +195,13 @@ final class AppController: NSObject,
     private static let wakeOnSoundPrefsKey = "MaxWatch.WakeOnSoundEnabled"
     private static let soundSensitivityPrefsKey = "MaxWatch.SoundSensitivityPercent"
     private static let maxBrightnessLockedPrefsKey = "MaxWatch.MaxBrightnessWhenLocked"
+    private static let autoNextPrefsKey = "MaxWatch.AutoNextEnabled"
+    private static let autoPruneOldestPrefsKey = "MaxWatch.AutoPruneOldestOnLowDisk"
+    private static let saveFolderBookmarkPrefsKey = "MaxWatch.SavedFolderBookmark"
+
+    private static let lowDiskHardStopBytes: Int64 = 200 * 1024 * 1024
+    private static let autoPruneTriggerBytes: Int64 = 500 * 1024 * 1024
+    private static let autoPruneTargetFreeBytes: Int64 = 1024 * 1024 * 1024
 
     private enum RecordingTriggerKind {
         case motion
@@ -205,6 +212,8 @@ final class AppController: NSObject,
     private var audioDevices: [AVCaptureDevice] = []
     private var activeVideoInput: AVCaptureDeviceInput?
     private var activeAudioInput: AVCaptureDeviceInput?
+    private var activeAudioDeviceUID: String?
+    private var activeAudioDeviceName: String = "Microphone"
     private var activeWidth: Int = 1920
     private var activeHeight: Int = 1080
     private var activeAudioActive: Bool = false
@@ -214,6 +223,14 @@ final class AppController: NSObject,
     private var isPlayerAudioMuted: Bool = false
     private var activeCameraSummary: String = "1080p HD"
 
+    // Live Audio Health Monitoring (OS mute, 0% input gain & all-zero flatline detection)
+    private let coreAudioMicMonitor = CoreAudioMicMonitor()
+    private let digitalSilenceDetector = DigitalSilenceDetector(flatlineThresholdSeconds: 2.5)
+    private var digitalSilenceDetected: Bool = false
+    private var currentMicHealth: MicHealthState = .healthy
+    private var captureRecoveryObservers: [NSObjectProtocol] = []
+    private var pendingCaptureReconfigureWorkItem: DispatchWorkItem?
+
     // Motion & Sound Detection + Pre-Roll State (accessed on mediaSampleQueue)
     private var prevLumaGrid: [UInt8] = []
     private var prevMeanLuma: Double = 0.0
@@ -221,6 +238,7 @@ final class AppController: NSObject,
     private var consecutiveMotionHits: Int = 0
     private var armedWarmupUntil: Date = .distantPast
     private var sampleQueueArmed: Bool = false
+    private var sampleQueueMotionThresholdPercent: Double = 1.5
     private let soundDetector = SoundDetector()
     private var preRollVideoRing: [PreRollVideoFrame] = []
     private var preRollAudioRing: [PreRollAudioChunk] = []
@@ -230,6 +248,7 @@ final class AppController: NSObject,
     // Shared Recorder State (Main Thread)
     private var isArmed: Bool = false
     private var isRecordingClip: Bool = false
+    private var activeRecordingClipURL: URL?
     private var clipTriggeredByMotion: Bool = false
     private var clipTriggeredBySound: Bool = false
     private var recordingStartedAt: Date?
@@ -237,6 +256,10 @@ final class AppController: NSObject,
     private let minimumClipDuration: TimeInterval = 60.0
     private var lastDiskSpaceCheckAt: Date = .distantPast
     private var lowDiskWarningActive: Bool = false
+    private var lastRecordingErrorText: String?
+    private var lastAutoPruneNoticeText: String?
+    private var cachedVideoAuthorized: Bool = false
+    private var cachedAudioAuthorized: Bool = false
 
     // Motion Sensitivity Slider (10% = Heavy Motion 10.5% delta, 100% = Ultra Sensitive 0.25% delta; default 78% -> ~1.5% delta)
     private var sensitivityPercent: Double = 78.0
@@ -244,10 +267,12 @@ final class AppController: NSObject,
     private var latestMotionPercent: Double = 0.0
     private var latestAudioDB: Float = -60.0
 
-    // Additive Wake on Sound + Default-ON Locked-Screen Max Brightness (Night Light)
+    // Additive Wake on Sound, Default-ON Locked Brightness & Default-OFF Disk Auto-Prune
     private var isWakeOnSoundEnabled: Bool = false
     private var soundSensitivityPercent: Double = SoundDetector.defaultSensitivityPercent // 55% -> -30 dB ("Normal Talking Voice")
     private var isMaxBrightnessWhenLockedEnabled: Bool = true // Checked by default!
+    private var isAutoPruneOldestEnabled: Bool = false        // Default OFF!
+    private var isAutoNextEnabled: Bool = true                // Default ON!
 
     // Vault Player State
     private let player = AVPlayer()
@@ -272,13 +297,17 @@ final class AppController: NSObject,
     // Window, Menu Bar & UI Elements
     var window: NSWindow!
     private var statusItem: NSStatusItem?
+    private var hoverTooltipController: HoverTooltipController?
     private var menuArmItem: NSMenuItem?
     private var menuRecordAudioItem: NSMenuItem?
     private var menuWakeOnSoundItem: NSMenuItem?
     private var menuMaxBrightnessLockedItem: NSMenuItem?
+    private var menuAutoPruneDiskItem: NSMenuItem?
+    private var menuAutoNextItem: NSMenuItem?
     private var statusMenuRecordAudioItem: NSMenuItem?
     private var statusMenuWakeOnSoundItem: NSMenuItem?
     private var statusMenuMaxBrightnessLockedItem: NSMenuItem?
+    private var statusMenuAutoPruneDiskItem: NSMenuItem?
     private var uiTimer: Timer?
 
     // Header UI
@@ -299,6 +328,7 @@ final class AppController: NSObject,
     private var hudRecordingBadge: NSTextField!
     private var hudBottomLeftTimestampLabel: NSTextField!
     private var permissionRecoveryButton: NSButton!
+    private var fixMicRecoveryButton: NSButton!
     private var motionMeterView: StudioMeterBarView!
     private var motionReadoutLabel: NSTextField!
     private var sensitivitySlider: NSSlider!
@@ -313,6 +343,7 @@ final class AppController: NSObject,
     private var soundSensitivityReadoutLabel: NSTextField!
     private var soundCheckpointPopupView: SoundCheckpointPopupView!
     private var maxBrightnessLockedCheckbox: NSButton!
+    private var autoPruneDiskCheckbox: NSButton!
     private var maxBrightnessHintLabel: NSTextField!
 
     // Player Stage UI
@@ -331,6 +362,7 @@ final class AppController: NSObject,
     private var saveAndNextButton: NSButton!
     private var deleteAndNextButton: NSButton!
     private var playerAudioToggleButton: NSButton!
+    private var autoNextToggleButton: NSButton!
     private var chooseSaveFolderButton: NSButton!
     private var exportClipButton: NSButton!
 
@@ -357,6 +389,8 @@ final class AppController: NSObject,
         let savedSoundSens = defaults.object(forKey: Self.soundSensitivityPrefsKey) as? Double ?? SoundDetector.defaultSensitivityPercent
         // Checked by default (`true`) on first launch so lock-screen night illumination works out of the box!
         let savedMaxBrightLocked = defaults.object(forKey: Self.maxBrightnessLockedPrefsKey) as? Bool ?? true
+        let savedAutoNext = defaults.object(forKey: Self.autoNextPrefsKey) as? Bool ?? true
+        let savedAutoPrune = defaults.object(forKey: Self.autoPruneOldestPrefsKey) as? Bool ?? false
 
         let effectiveWakeOnSound = savedWakeOnSound && savedAudioPref
         self.isAudioRecordingEnabled = savedAudioPref
@@ -365,6 +399,8 @@ final class AppController: NSObject,
         self.isWakeOnSoundEnabled = effectiveWakeOnSound
         self.soundSensitivityPercent = max(10.0, min(100.0, savedSoundSens))
         self.isMaxBrightnessWhenLockedEnabled = savedMaxBrightLocked
+        self.isAutoNextEnabled = savedAutoNext
+        self.isAutoPruneOldestEnabled = savedAutoPrune
 
         self.sleepAndLock.maxBrightnessWhenLockedEnabled = savedMaxBrightLocked
         self.soundDetector.setSensitivityPercent(self.soundSensitivityPercent)
@@ -372,6 +408,7 @@ final class AppController: NSObject,
 
         super.init()
         recomputeThresholdFromSensitivity()
+        restoreSavedFolderFromBookmark()
     }
 
     // MARK: - App Lifecycle & Signal / Power-Off Safety
@@ -434,12 +471,18 @@ final class AppController: NSObject,
     }
 
     func windowWillClose(_ notification: Notification) {
+        hoverTooltipController?.hideAndCancel()
         if vault.isUnlocked {
             lockVaultImmediately(keepCurrentStageIfCamera: false)
         }
     }
 
+    func windowDidResignKey(_ notification: Notification) {
+        hoverTooltipController?.hideAndCancel()
+    }
+
     func windowDidMiniaturize(_ notification: Notification) {
+        hoverTooltipController?.hideAndCancel()
         if vault.isUnlocked {
             lockVaultImmediately(keepCurrentStageIfCamera: false)
         }
@@ -447,6 +490,9 @@ final class AppController: NSObject,
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         isTerminatingApp = true
+        hoverTooltipController?.teardown()
+        coreAudioMicMonitor.stopMonitoring()
+        removeCaptureRecoveryObservers()
         sleepAndLock.setArmedPreventingIdleSleep(false)
         releaseChosenSaveDirectoryScope()
 
@@ -510,6 +556,89 @@ final class AppController: NSObject,
         }
         intSrc.resume()
         self.sigintSource = intSrc
+
+        installCaptureRecoveryObservers()
+    }
+
+    private func installCaptureRecoveryObservers() {
+        removeCaptureRecoveryObservers()
+        let nc = NotificationCenter.default
+        let wnc = NSWorkspace.shared.notificationCenter
+
+        let scheduleRecovery: (String, Bool) -> Void = { [weak self] _, forceSessionRestart in
+            guard let self = self, !self.isTerminatingApp else { return }
+            self.pendingCaptureReconfigureWorkItem?.cancel()
+            let work = DispatchWorkItem { [weak self] in
+                guard let self = self, !self.isTerminatingApp else { return }
+                self.refreshMicHealthStatus()
+                if self.isRecordingClip {
+                    self.needsSessionRefreshAfterClip = true
+                    if forceSessionRestart {
+                        self.sessionQueue.async { [weak self] in
+                            guard let self = self else { return }
+                            if !self.captureSession.isRunning {
+                                self.captureSession.startRunning()
+                            }
+                        }
+                    }
+                } else {
+                    self.reapplyCurrentDeviceSelection()
+                }
+            }
+            self.pendingCaptureReconfigureWorkItem = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.65, execute: work)
+        }
+
+        captureRecoveryObservers.append(
+            nc.addObserver(forName: AVCaptureSession.runtimeErrorNotification, object: captureSession, queue: .main) { _ in
+                scheduleRecovery("runtimeError", true)
+            }
+        )
+        captureRecoveryObservers.append(
+            nc.addObserver(forName: AVCaptureSession.wasInterruptedNotification, object: captureSession, queue: .main) { [weak self] _ in
+                self?.refreshMicHealthStatus()
+            }
+        )
+        captureRecoveryObservers.append(
+            nc.addObserver(forName: AVCaptureSession.interruptionEndedNotification, object: captureSession, queue: .main) { _ in
+                scheduleRecovery("interruptionEnded", true)
+            }
+        )
+        captureRecoveryObservers.append(
+            nc.addObserver(forName: AVCaptureDevice.wasConnectedNotification, object: nil, queue: .main) { _ in
+                scheduleRecovery("deviceConnected", false)
+            }
+        )
+        captureRecoveryObservers.append(
+            nc.addObserver(forName: AVCaptureDevice.wasDisconnectedNotification, object: nil, queue: .main) { _ in
+                scheduleRecovery("deviceDisconnected", true)
+            }
+        )
+        captureRecoveryObservers.append(
+            wnc.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { _ in
+                scheduleRecovery("systemDidWake", true)
+            }
+        )
+
+        coreAudioMicMonitor.onHardwareStateChanged = { [weak self] in
+            guard let self = self, !self.isTerminatingApp else { return }
+            self.refreshMicHealthStatus()
+            if !self.isRecordingClip && self.isAudioRecordingEnabled {
+                scheduleRecovery("coreAudioChanged", false)
+            }
+        }
+    }
+
+    private func removeCaptureRecoveryObservers() {
+        pendingCaptureReconfigureWorkItem?.cancel()
+        pendingCaptureReconfigureWorkItem = nil
+        let nc = NotificationCenter.default
+        let wnc = NSWorkspace.shared.notificationCenter
+        for obs in captureRecoveryObservers {
+            nc.removeObserver(obs)
+            wnc.removeObserver(obs)
+        }
+        captureRecoveryObservers.removeAll()
     }
 
     private func stopCaptureSessionCleanly() {
@@ -573,6 +702,11 @@ final class AppController: NSObject,
         maxBrightMenuItem.state = isMaxBrightnessWhenLockedEnabled ? .on : .off
         self.menuMaxBrightnessLockedItem = maxBrightMenuItem
 
+        let autoPruneMenuItem = fileMenu.addItem(withTitle: "Delete Oldest Clips When Disk Full", action: #selector(toggleAutoPruneDiskMenuAction), keyEquivalent: "")
+        autoPruneMenuItem.target = self
+        autoPruneMenuItem.state = isAutoPruneOldestEnabled ? .on : .off
+        self.menuAutoPruneDiskItem = autoPruneMenuItem
+
         fileMenu.addItem(.separator())
         let saveNextMenuItem = fileMenu.addItem(withTitle: "Save & Next (to Chosen Folder)", action: #selector(saveAndNextClicked), keyEquivalent: "s")
         saveNextMenuItem.target = self
@@ -615,6 +749,10 @@ final class AppController: NSObject,
         speed12MenuItem.target = self
         let muteMenuItem = playMenu.addItem(withTitle: "Toggle Playback Audio", action: #selector(togglePlayerMuteClicked), keyEquivalent: "M")
         muteMenuItem.target = self
+        let autoNextMenuItem = playMenu.addItem(withTitle: "Auto-Next After Clip Ends", action: #selector(toggleAutoNextClicked), keyEquivalent: "N")
+        autoNextMenuItem.target = self
+        autoNextMenuItem.state = isAutoNextEnabled ? .on : .off
+        self.menuAutoNextItem = autoNextMenuItem
         playMenu.addItem(.separator())
         let prevMenuItem = playMenu.addItem(withTitle: "Previous Clip", action: #selector(prevClipClicked), keyEquivalent: "[")
         prevMenuItem.target = self
@@ -665,6 +803,9 @@ final class AppController: NSObject,
         let statusBrightItem = menu.addItem(withTitle: statusBrightTitle, action: #selector(toggleMaxBrightnessLockedMenuAction), keyEquivalent: "")
         statusBrightItem.state = isMaxBrightnessWhenLockedEnabled ? .on : .off
         self.statusMenuMaxBrightnessLockedItem = statusBrightItem
+        let statusPruneItem = menu.addItem(withTitle: "Delete Oldest When Full", action: #selector(toggleAutoPruneDiskMenuAction), keyEquivalent: "")
+        statusPruneItem.state = isAutoPruneOldestEnabled ? .on : .off
+        self.statusMenuAutoPruneDiskItem = statusPruneItem
         menu.addItem(.separator())
         menu.addItem(withTitle: "Play All (Password Protected)", action: #selector(playAllClicked), keyEquivalent: "")
         menu.addItem(withTitle: "Lock Video Vault", action: #selector(lockVaultAction), keyEquivalent: "")
@@ -945,7 +1086,40 @@ final class AppController: NSObject,
 
         buildRecorderStage()
         buildPlayerStage()
+        installSettingHoverTooltips(rootView: root)
         setStageMode(playerMode: false)
+    }
+
+    private func installSettingHoverTooltips(rootView: NSView) {
+        hoverTooltipController?.teardown()
+        let controller = HoverTooltipController(hostRootView: rootView, delaySeconds: 1.0)
+        self.hoverTooltipController = controller
+
+        controller.register(view: recordAudioSegmentedControl, id: "rec.audio") {
+            "Turns microphone recording ON or OFF. When OFF, Max Watch records silent video-only clips."
+        }
+        controller.register(view: wakeOnSoundCheckbox, id: "rec.wakeOnSound") {
+            "Starts recording on room sound in addition to motion. Motion detection always stays active."
+        }
+        controller.register(view: maxBrightnessLockedCheckbox, id: "rec.maxBrightness") {
+            #if MAC_APP_STORE
+            return "Default ON. Keeps your Mac display awake while armed and locked so dark rooms stay visible at night."
+            #else
+            return "Default ON. Keeps your locked screen awake at 100% brightness while armed so dark rooms stay visible at night."
+            #endif
+        }
+        controller.register(view: autoPruneDiskCheckbox, id: "rec.autoPrune") {
+            "Default OFF. When disk space gets low (<500 MB free), automatically deletes the oldest vault clips so new recordings can continue."
+        }
+        controller.register(view: playerAudioToggleButton, id: "player.audio") { [weak self] in
+            if (self?.selectedPlaybackSpeed ?? 1.0) > 4.0 {
+                return "Playback audio is automatically muted at 12x speed. Switch to 1x or 4x to listen."
+            }
+            return "Mutes or unmutes playback speakers in the Vault Player. Does not change microphone recording."
+        }
+        controller.register(view: autoNextToggleButton, id: "player.autoNext") {
+            "ON (default): automatically plays the next clip when one ends. OFF: stops at the end of each clip until you press Next."
+        }
     }
 
     private func buildRecorderStage() {
@@ -999,6 +1173,10 @@ final class AppController: NSObject,
         permissionRecoveryButton = makeButton(title: "Open System Camera & Mic Settings", action: #selector(openPrivacySettingsClicked), tint: .systemYellow)
         permissionRecoveryButton.isHidden = true
         recorderStageView.addSubview(permissionRecoveryButton)
+
+        fixMicRecoveryButton = makeButton(title: "⚠ Fix Mic / Unmute Audio", action: #selector(fixMicClicked), tint: .systemYellow)
+        fixMicRecoveryButton.isHidden = true
+        recorderStageView.addSubview(fixMicRecoveryButton)
 
         // Bottom Studio Deck
         let deck = NSView()
@@ -1078,7 +1256,6 @@ final class AppController: NSObject,
         wakeOnSoundCheckbox.font = NSFont.systemFont(ofSize: 12.0, weight: .semibold)
         wakeOnSoundCheckbox.contentTintColor = .systemOrange
         wakeOnSoundCheckbox.state = isWakeOnSoundEnabled ? .on : .off
-        wakeOnSoundCheckbox.toolTip = "Triggers encrypted recording on room sound IN ADDITION TO (never replacing) motion detection."
         wakeOnSoundCheckbox.translatesAutoresizingMaskIntoConstraints = false
         deck.addSubview(wakeOnSoundCheckbox)
 
@@ -1103,15 +1280,13 @@ final class AppController: NSObject,
         )
         deck.addSubview(soundSensitivityReadoutLabel)
 
-        // Row 5: Default-ON Keep Screen Bright / Awake When Locked (Night Visibility)
+        // Row 5: Default-ON Keep Screen Bright / Awake When Locked + Default-OFF Delete Oldest When Full
         #if MAC_APP_STORE
         let lockedBrightTitle = "Keep Display Awake When Locked"
-        let lockedBrightTooltip = "Default ON: When armed and your Mac screen is locked, keeps the display awake for dark-room night visibility."
-        let lockedBrightHint = "Default ON: keeps the display awake while armed and locked for dark-room night visibility"
+        let lockedBrightHint = "Hover any setting for 1s to see details"
         #else
         let lockedBrightTitle = "☀ Max Brightness When Locked"
-        let lockedBrightTooltip = "Default ON: When armed and your Mac screen is locked, keeps display/screensaver awake at 100% brightness so the camera can see in pitch-dark rooms at night."
-        let lockedBrightHint = "Default ON: keeps lock screen / screen saver at 100% brightness while armed & locked for dark-room night visibility"
+        let lockedBrightHint = "Hover any setting for 1s to see details"
         #endif
         maxBrightnessLockedCheckbox = NSButton(
             checkboxWithTitle: lockedBrightTitle,
@@ -1121,15 +1296,25 @@ final class AppController: NSObject,
         maxBrightnessLockedCheckbox.font = NSFont.systemFont(ofSize: 12.0, weight: .semibold)
         maxBrightnessLockedCheckbox.contentTintColor = .systemYellow
         maxBrightnessLockedCheckbox.state = isMaxBrightnessWhenLockedEnabled ? .on : .off
-        maxBrightnessLockedCheckbox.toolTip = lockedBrightTooltip
         maxBrightnessLockedCheckbox.translatesAutoresizingMaskIntoConstraints = false
         deck.addSubview(maxBrightnessLockedCheckbox)
 
+        autoPruneDiskCheckbox = NSButton(
+            checkboxWithTitle: "Delete Oldest When Full",
+            target: self,
+            action: #selector(onAutoPruneDiskCheckboxChanged(_:))
+        )
+        autoPruneDiskCheckbox.font = NSFont.systemFont(ofSize: 12.0, weight: .semibold)
+        autoPruneDiskCheckbox.contentTintColor = .systemCyan
+        autoPruneDiskCheckbox.state = isAutoPruneOldestEnabled ? .on : .off
+        autoPruneDiskCheckbox.translatesAutoresizingMaskIntoConstraints = false
+        deck.addSubview(autoPruneDiskCheckbox)
+
         maxBrightnessHintLabel = makeLabel(
             lockedBrightHint,
-            size: 11.5,
+            size: 11.3,
             weight: .regular,
-            color: NSColor(calibratedWhite: 0.78, alpha: 1.0)
+            color: NSColor(calibratedWhite: 0.72, alpha: 1.0)
         )
         deck.addSubview(maxBrightnessHintLabel)
 
@@ -1187,10 +1372,14 @@ final class AppController: NSObject,
             permissionRecoveryButton.centerYAnchor.constraint(equalTo: previewView.centerYAnchor),
             permissionRecoveryButton.heightAnchor.constraint(equalToConstant: 36),
 
+            fixMicRecoveryButton.leadingAnchor.constraint(equalTo: previewView.leadingAnchor, constant: 12),
+            fixMicRecoveryButton.topAnchor.constraint(equalTo: hudBox.bottomAnchor, constant: 8),
+            fixMicRecoveryButton.heightAnchor.constraint(equalToConstant: 30),
+
             deck.leadingAnchor.constraint(equalTo: recorderStageView.leadingAnchor, constant: 14),
             deck.trailingAnchor.constraint(equalTo: recorderStageView.trailingAnchor, constant: -14),
             deck.bottomAnchor.constraint(equalTo: recorderStageView.bottomAnchor, constant: -14),
-            deck.heightAnchor.constraint(equalToConstant: 196),
+            deck.heightAnchor.constraint(equalToConstant: 202),
 
             motionTitle.topAnchor.constraint(equalTo: deck.topAnchor, constant: 12),
             motionTitle.leadingAnchor.constraint(equalTo: deck.leadingAnchor, constant: 16),
@@ -1258,8 +1447,11 @@ final class AppController: NSObject,
             maxBrightnessLockedCheckbox.topAnchor.constraint(equalTo: wakeOnSoundCheckbox.bottomAnchor, constant: 12),
             maxBrightnessLockedCheckbox.leadingAnchor.constraint(equalTo: deck.leadingAnchor, constant: 16),
 
+            autoPruneDiskCheckbox.centerYAnchor.constraint(equalTo: maxBrightnessLockedCheckbox.centerYAnchor),
+            autoPruneDiskCheckbox.leadingAnchor.constraint(equalTo: maxBrightnessLockedCheckbox.trailingAnchor, constant: 18),
+
             maxBrightnessHintLabel.centerYAnchor.constraint(equalTo: maxBrightnessLockedCheckbox.centerYAnchor),
-            maxBrightnessHintLabel.leadingAnchor.constraint(equalTo: maxBrightnessLockedCheckbox.trailingAnchor, constant: 10),
+            maxBrightnessHintLabel.leadingAnchor.constraint(equalTo: autoPruneDiskCheckbox.trailingAnchor, constant: 14),
             maxBrightnessHintLabel.trailingAnchor.constraint(lessThanOrEqualTo: deck.trailingAnchor, constant: -16),
 
             footerInfo.topAnchor.constraint(equalTo: maxBrightnessLockedCheckbox.bottomAnchor, constant: 10),
@@ -1302,13 +1494,26 @@ final class AppController: NSObject,
         playerAudioToggleButton = makeButton(title: "🔊 Audio: ON", action: #selector(togglePlayerMuteClicked), tint: .systemTeal)
         playerHeader.addSubview(playerAudioToggleButton)
 
-        chooseSaveFolderButton = makeButton(title: "📁 Save Folder: Choose...", action: #selector(chooseSaveFolderClicked))
+        autoNextToggleButton = makeButton(
+            title: isAutoNextEnabled ? "⏭ Auto-Next: ON" : "⏹ Auto-Next: OFF",
+            action: #selector(toggleAutoNextClicked),
+            tint: isAutoNextEnabled ? .systemCyan : .systemOrange
+        )
+        playerHeader.addSubview(autoNextToggleButton)
+
+        let initialFolderTitle: String
+        if let savedDir = chosenSaveDirectoryURL {
+            initialFolderTitle = "📁 \(savedDir.lastPathComponent)"
+        } else {
+            initialFolderTitle = "📁 Save Folder..."
+        }
+        chooseSaveFolderButton = makeButton(title: initialFolderTitle, action: #selector(chooseSaveFolderClicked))
         playerHeader.addSubview(chooseSaveFolderButton)
 
         exportClipButton = makeButton(title: "Save As...", action: #selector(exportCurrentClipClicked))
         playerHeader.addSubview(exportClipButton)
 
-        let backBtn = makeButton(title: "🔒 Lock & Live Camera", action: #selector(switchToLiveCameraClicked), tint: .systemGreen)
+        let backBtn = makeButton(title: "🔒 Lock & Camera", action: #selector(switchToLiveCameraClicked), tint: .systemGreen)
         playerHeader.addSubview(backBtn)
 
         let videoWrap = NSView()
@@ -1427,25 +1632,30 @@ final class AppController: NSObject,
 
             nowPlayingTitleLabel.topAnchor.constraint(equalTo: playerHeader.topAnchor, constant: 8),
             nowPlayingTitleLabel.leadingAnchor.constraint(equalTo: playerHeader.leadingAnchor, constant: 14),
-            nowPlayingTitleLabel.trailingAnchor.constraint(lessThanOrEqualTo: playerAudioToggleButton.leadingAnchor, constant: -10),
+            nowPlayingTitleLabel.trailingAnchor.constraint(lessThanOrEqualTo: playerAudioToggleButton.leadingAnchor, constant: -8),
 
             nowPlayingMetaLabel.topAnchor.constraint(equalTo: nowPlayingTitleLabel.bottomAnchor, constant: 2),
             nowPlayingMetaLabel.leadingAnchor.constraint(equalTo: nowPlayingTitleLabel.leadingAnchor),
-            nowPlayingMetaLabel.trailingAnchor.constraint(lessThanOrEqualTo: playerAudioToggleButton.leadingAnchor, constant: -10),
+            nowPlayingMetaLabel.trailingAnchor.constraint(lessThanOrEqualTo: playerAudioToggleButton.leadingAnchor, constant: -8),
 
-            backBtn.trailingAnchor.constraint(equalTo: playerHeader.trailingAnchor, constant: -14),
+            backBtn.trailingAnchor.constraint(equalTo: playerHeader.trailingAnchor, constant: -12),
             backBtn.centerYAnchor.constraint(equalTo: playerHeader.centerYAnchor),
             backBtn.heightAnchor.constraint(equalToConstant: 32),
 
-            exportClipButton.trailingAnchor.constraint(equalTo: backBtn.leadingAnchor, constant: -8),
+            exportClipButton.trailingAnchor.constraint(equalTo: backBtn.leadingAnchor, constant: -6),
             exportClipButton.centerYAnchor.constraint(equalTo: playerHeader.centerYAnchor),
             exportClipButton.heightAnchor.constraint(equalToConstant: 32),
 
-            chooseSaveFolderButton.trailingAnchor.constraint(equalTo: exportClipButton.leadingAnchor, constant: -8),
+            chooseSaveFolderButton.trailingAnchor.constraint(equalTo: exportClipButton.leadingAnchor, constant: -6),
             chooseSaveFolderButton.centerYAnchor.constraint(equalTo: playerHeader.centerYAnchor),
             chooseSaveFolderButton.heightAnchor.constraint(equalToConstant: 32),
+            chooseSaveFolderButton.widthAnchor.constraint(lessThanOrEqualToConstant: 142),
 
-            playerAudioToggleButton.trailingAnchor.constraint(equalTo: chooseSaveFolderButton.leadingAnchor, constant: -8),
+            autoNextToggleButton.trailingAnchor.constraint(equalTo: chooseSaveFolderButton.leadingAnchor, constant: -6),
+            autoNextToggleButton.centerYAnchor.constraint(equalTo: playerHeader.centerYAnchor),
+            autoNextToggleButton.heightAnchor.constraint(equalToConstant: 32),
+
+            playerAudioToggleButton.trailingAnchor.constraint(equalTo: autoNextToggleButton.leadingAnchor, constant: -6),
             playerAudioToggleButton.centerYAnchor.constraint(equalTo: playerHeader.centerYAnchor),
             playerAudioToggleButton.heightAnchor.constraint(equalToConstant: 32),
 
@@ -1530,6 +1740,7 @@ final class AppController: NSObject,
     }
 
     private func setStageMode(playerMode: Bool) {
+        hoverTooltipController?.hideAndCancel()
         isInPlayerMode = playerMode
         recorderStageView.isHidden = playerMode
         playerStageView.isHidden = !playerMode
@@ -1558,6 +1769,8 @@ final class AppController: NSObject,
             guard let self = self else { return }
             let vStatus = AVCaptureDevice.authorizationStatus(for: .video)
             let aStatus = AVCaptureDevice.authorizationStatus(for: .audio)
+            self.cachedVideoAuthorized = (vStatus == .authorized)
+            self.cachedAudioAuthorized = (aStatus == .authorized)
 
             self.permissionRecoveryButton.isHidden = (vStatus == .authorized)
             if vStatus != .authorized {
@@ -1565,9 +1778,10 @@ final class AppController: NSObject,
                 return
             }
             if aStatus != .authorized {
-                self.audioReadoutLabel.stringValue = "Mic off (Video-only)"
+                self.audioReadoutLabel.stringValue = "⚠ Mic Permission Off (No Audio)"
             }
             self.refreshDeviceListsAndConfigureSession(preferredVideoID: nil, preferredAudioID: nil)
+            self.refreshMicHealthStatus()
         }
     }
 
@@ -1613,6 +1827,8 @@ final class AppController: NSObject,
 
         micPopup.removeAllItems()
         let audioAuthorized = (AVCaptureDevice.authorizationStatus(for: .audio) == .authorized)
+        self.cachedAudioAuthorized = audioAuthorized
+        self.cachedVideoAuthorized = (AVCaptureDevice.authorizationStatus(for: .video) == .authorized)
         if !audioAuthorized || aList.isEmpty {
             micPopup.addItem(withTitle: audioAuthorized ? "No Mic Detected" : "Mic Permission Off")
         } else {
@@ -1772,19 +1988,125 @@ final class AppController: NSObject,
         let micName = micAttached
             ? (audioDevice?.localizedName ?? "Mic")
             : (audioRecordingEnabled ? "Video Only" : "Audio Off")
+        let micUID = micAttached ? audioDevice?.uniqueID : nil
         let dimsStr = "\(selectedW)x\(selectedH)"
+
+        mediaSampleQueue.async { [weak self] in
+            self?.digitalSilenceDetector.reset()
+        }
 
         DispatchQueue.main.async { [weak self] in
             guard let self = self else { return }
             self.activeWidth = selectedW
             self.activeHeight = selectedH
             self.activeAudioActive = micAttached
+            self.activeAudioDeviceUID = micUID
+            self.activeAudioDeviceName = micName
+            self.digitalSilenceDetected = false
             if !micAttached {
                 self.latestAudioDB = -60.0
+                self.coreAudioMicMonitor.stopMonitoring()
+            } else {
+                self.coreAudioMicMonitor.startMonitoring(deviceUID: micUID)
             }
             self.activeCameraSummary = "\(camName) (\(dimsStr)) • \(micName)"
+            self.refreshMicHealthStatus()
             self.syncWakeOnSoundAndBrightnessControlsUI()
             self.updateHeaderStatusTexts()
+        }
+    }
+
+    private func refreshMicHealthStatus() {
+        let nextState: MicHealthState
+        if !isAudioRecordingEnabled {
+            nextState = .disabled
+        } else if !cachedAudioAuthorized {
+            nextState = .permissionDenied
+        } else if !activeAudioActive {
+            nextState = .noDevice
+        } else if let caStatus = CoreAudioMicMonitor.queryInputStatus(preferredUID: activeAudioDeviceUID) {
+            if caStatus.isMuted {
+                nextState = .mutedByOS(deviceName: activeAudioDeviceName)
+            } else if let vol = caStatus.volumeScalar, vol < 0.01 {
+                nextState = .zeroInputGain(deviceName: activeAudioDeviceName)
+            } else if digitalSilenceDetected {
+                nextState = .digitalSilenceFlatline(deviceName: activeAudioDeviceName)
+            } else {
+                nextState = .healthy
+            }
+        } else if digitalSilenceDetected {
+            nextState = .digitalSilenceFlatline(deviceName: activeAudioDeviceName)
+        } else {
+            nextState = .healthy
+        }
+
+        let changed = (nextState != currentMicHealth)
+        currentMicHealth = nextState
+
+        if let fixBtn = fixMicRecoveryButton {
+            switch nextState {
+            case .mutedByOS:
+                fixBtn.title = "⚠ Unmute Mic / Fix Audio"
+                fixBtn.isHidden = false
+            case .zeroInputGain:
+                fixBtn.title = "⚠ Raise Mic Volume (0%)"
+                fixBtn.isHidden = false
+            case .digitalSilenceFlatline:
+                fixBtn.title = "⚠ Mic Silent - Open Sound Input"
+                fixBtn.isHidden = false
+            case .permissionDenied:
+                fixBtn.title = "⚠ Allow Microphone Access"
+                fixBtn.isHidden = false
+            case .disabled, .healthy, .noDevice:
+                fixBtn.isHidden = true
+            }
+        }
+
+        if changed {
+            updateHeaderStatusTexts()
+        }
+    }
+
+    @objc private func fixMicClicked() {
+        switch currentMicHealth {
+        case .permissionDenied:
+            if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone") {
+                NSWorkspace.shared.open(url)
+            }
+        case .mutedByOS, .zeroInputGain:
+            let fixed = CoreAudioMicMonitor.attemptUnmuteAndRestoreGain(preferredUID: activeAudioDeviceUID, targetGain: 0.75)
+            mediaSampleQueue.async { [weak self] in
+                self?.digitalSilenceDetector.reset()
+            }
+            digitalSilenceDetected = false
+            refreshMicHealthStatus()
+            if !fixed {
+                openSoundInputSettings()
+            }
+        case .digitalSilenceFlatline:
+            let fixed = CoreAudioMicMonitor.attemptUnmuteAndRestoreGain(preferredUID: activeAudioDeviceUID, targetGain: 0.75)
+            mediaSampleQueue.async { [weak self] in
+                self?.digitalSilenceDetector.reset()
+            }
+            digitalSilenceDetected = false
+            refreshMicHealthStatus()
+            if !fixed {
+                openSoundInputSettings()
+            }
+        case .disabled, .healthy, .noDevice:
+            break
+        }
+    }
+
+    private func openSoundInputSettings() {
+        let candidates = [
+            "x-apple.systempreferences:com.apple.Sound-Settings.extension",
+            "x-apple.systempreferences:com.apple.preference.sound?input"
+        ]
+        for raw in candidates {
+            if let url = URL(string: raw), NSWorkspace.shared.open(url) {
+                return
+            }
         }
     }
 
@@ -1843,6 +2165,10 @@ final class AppController: NSObject,
         maxBrightnessLockedCheckbox?.state = isMaxBrightnessWhenLockedEnabled ? .on : .off
         menuMaxBrightnessLockedItem?.state = isMaxBrightnessWhenLockedEnabled ? .on : .off
         statusMenuMaxBrightnessLockedItem?.state = isMaxBrightnessWhenLockedEnabled ? .on : .off
+
+        autoPruneDiskCheckbox?.state = isAutoPruneOldestEnabled ? .on : .off
+        menuAutoPruneDiskItem?.state = isAutoPruneOldestEnabled ? .on : .off
+        statusMenuAutoPruneDiskItem?.state = isAutoPruneOldestEnabled ? .on : .off
     }
 
     private func setRecordAudioEnabled(_ enabled: Bool) {
@@ -1878,6 +2204,7 @@ final class AppController: NSObject,
             needsSessionRefreshAfterClip = false
             reapplyCurrentDeviceSelection()
         }
+        refreshMicHealthStatus()
         updateHeaderStatusTexts()
     }
 
@@ -1904,6 +2231,24 @@ final class AppController: NSObject,
         sleepAndLock.maxBrightnessWhenLockedEnabled = enabled
         syncWakeOnSoundAndBrightnessControlsUI()
         updateHeaderStatusTexts()
+    }
+
+    private func setAutoPruneOldestEnabled(_ enabled: Bool) {
+        isAutoPruneOldestEnabled = enabled
+        UserDefaults.standard.set(enabled, forKey: Self.autoPruneOldestPrefsKey)
+        if !enabled {
+            lastAutoPruneNoticeText = nil
+        }
+        syncWakeOnSoundAndBrightnessControlsUI()
+        updateHeaderStatusTexts()
+    }
+
+    @objc private func onAutoPruneDiskCheckboxChanged(_ sender: NSButton) {
+        setAutoPruneOldestEnabled(sender.state == .on)
+    }
+
+    @objc private func toggleAutoPruneDiskMenuAction() {
+        setAutoPruneOldestEnabled(!isAutoPruneOldestEnabled)
     }
 
     @objc private func onWakeOnSoundCheckboxChanged(_ sender: NSButton) {
@@ -2002,6 +2347,9 @@ final class AppController: NSObject,
         let norm = max(0.0, min(1.0, (100.0 - sensitivityPercent) / 90.0))
         let threshold = 0.25 + pow(norm, 1.65) * 10.25
         motionThresholdPercent = threshold
+        mediaSampleQueue.async { [weak self] in
+            self?.sampleQueueMotionThresholdPercent = threshold
+        }
 
         let desc: String
         if sensitivityPercent >= 88 {
@@ -2166,7 +2514,7 @@ final class AppController: NSObject,
         }
         CVPixelBufferUnlockBaseAddress(pb, .readOnly)
 
-        let thresholdSnapshot = motionThresholdPercent
+        let thresholdSnapshot = sampleQueueMotionThresholdPercent
         let motionHit: Bool
         if now >= armedWarmupUntil && motionScorePercent >= thresholdSnapshot {
             consecutiveMotionHits += 1
@@ -2197,34 +2545,38 @@ final class AppController: NSObject,
 
         var db: Float = -60.0
         var soundTriggered = false
+        var flatlineNow = false
 
-        if let block = CMSampleBufferGetDataBuffer(sampleBuffer) {
-            var totalLen = 0
-            var ptr: UnsafeMutablePointer<Int8>?
-            if CMBlockBufferGetDataPointer(block, atOffset: 0, lengthAtOffsetOut: nil, totalLengthOut: &totalLen, dataPointerOut: &ptr) == noErr,
-               let p = ptr, totalLen >= 2 {
-                let sampleCount = totalLen / 2
+        if var extracted = AudioSampleExtractor.extractMonoPCM16(from: sampleBuffer), !extracted.samples.isEmpty {
+            let sampleCount = extracted.samples.count
+            let sampleRate = extracted.sampleRate
 
-                // Buffer 1.25s pre-roll PCM in RAM while armed & waiting for motion or sound trigger
-                if sampleQueueArmed && activeSegmentWriter == nil && pts.isValid {
-                    let pcmCopy = Data(bytes: p, count: sampleCount * 2)
-                    preRollAudioRing.append(PreRollAudioChunk(pcmData: pcmCopy, sampleCount: sampleCount, pts: pts))
-                    let cutoff = CMTimeSubtract(pts, CMTime(seconds: preRollSeconds + 0.15, preferredTimescale: 48_000))
-                    while preRollAudioRing.count > 100 || (preRollAudioRing.count > 2 && CMTimeCompare(preRollAudioRing[0].pts, cutoff) < 0) {
-                        preRollAudioRing[0].secureWipe()
-                        preRollAudioRing.removeFirst()
-                    }
+            // Buffer 1.25s pre-roll PCM in RAM while armed & waiting for motion or sound trigger
+            if sampleQueueArmed && activeSegmentWriter == nil && pts.isValid && sampleRate == 48_000 {
+                let pcmCopy = extracted.samples.withUnsafeBytes { Data($0) }
+                preRollAudioRing.append(PreRollAudioChunk(pcmData: pcmCopy, sampleCount: sampleCount, pts: pts))
+                let cutoff = CMTimeSubtract(pts, CMTime(seconds: preRollSeconds + 0.15, preferredTimescale: 48_000))
+                while preRollAudioRing.count > 100 || (preRollAudioRing.count > 2 && CMTimeCompare(preRollAudioRing[0].pts, cutoff) < 0) {
+                    preRollAudioRing[0].secureWipe()
+                    preRollAudioRing.removeFirst()
                 }
+            }
 
-                p.withMemoryRebound(to: Int16.self, capacity: sampleCount) { sPtr in
-                    let eval = soundDetector.analyzePCM16Mono(
-                        samples: sPtr,
-                        count: sampleCount,
-                        sampleRate: 48_000,
-                        nowTimestamp: nowRef
-                    )
-                    db = eval.filteredDB
-                    soundTriggered = eval.triggered
+            extracted.samples.withUnsafeBufferPointer { buf in
+                guard let base = buf.baseAddress else { return }
+                flatlineNow = digitalSilenceDetector.observePCM16(base, count: sampleCount, sampleRate: sampleRate)
+                let eval = soundDetector.analyzePCM16Mono(
+                    samples: base,
+                    count: sampleCount,
+                    sampleRate: sampleRate,
+                    nowTimestamp: nowRef
+                )
+                db = eval.filteredDB
+                soundTriggered = eval.triggered
+            }
+            extracted.samples.withUnsafeMutableBytes { raw in
+                if let base = raw.baseAddress, raw.count > 0 {
+                    memset_s(base, raw.count, 0, raw.count)
                 }
             }
         } else if let chan = connection.audioChannels.first {
@@ -2234,6 +2586,10 @@ final class AppController: NSObject,
         DispatchQueue.main.async { [weak self] in
             guard let self = self, !self.isTerminatingApp else { return }
             self.latestAudioDB = max(-60.0, min(0.0, db))
+            if self.digitalSilenceDetected != flatlineNow {
+                self.digitalSilenceDetected = flatlineNow
+                self.refreshMicHealthStatus()
+            }
             if self.isArmed && self.isWakeOnSoundEnabled && soundTriggered {
                 // Sound trigger is strictly additive to motion detection!
                 self.handleTriggerOnMain(now: now, kind: .sound)
@@ -2241,17 +2597,44 @@ final class AppController: NSObject,
         }
     }
 
-    private func hasSufficientVaultDiskSpace(minimumBytes: Int64 = 200 * 1024 * 1024) -> Bool {
-        let keys: Set<URLResourceKey> = [.volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey]
-        if let vals = try? vault.vaultDirectoryURL.resourceValues(forKeys: keys) {
-            if let important = vals.volumeAvailableCapacityForImportantUsage, important > 0 {
-                return important >= minimumBytes
-            }
-            if let avail = vals.volumeAvailableCapacity {
-                return Int64(avail) >= minimumBytes
+    private func hasSufficientVaultDiskSpace(minimumBytes: Int64 = AppController.lowDiskHardStopBytes) -> Bool {
+        guard let avail = vault.availableDiskSpaceBytes() else { return true }
+        return avail >= minimumBytes
+    }
+
+    private func protectedVaultURLsForPruning() -> [URL] {
+        var urls: [URL] = []
+        if let activeRec = activeRecordingClipURL {
+            urls.append(activeRec)
+        }
+        if let playingURL = activeClipReader?.fileURL {
+            urls.append(playingURL)
+        }
+        return urls
+    }
+
+    /// Checks free disk space. If `Delete Oldest When Full` is ON and free space is below 500 MB,
+    /// securely removes oldest `.mwvault` clips until >= 1 GB is free (never deleting active/playing clips).
+    /// Returns `true` if at least 200 MB is available to keep recording safely.
+    private func ensureVaultDiskSpaceAvailable() -> Bool {
+        guard let avail = vault.availableDiskSpaceBytes() else { return true }
+        if isAutoPruneOldestEnabled && avail < Self.autoPruneTriggerBytes {
+            let result = vault.pruneOldestClipsToFreeSpace(
+                targetFreeBytes: Self.autoPruneTargetFreeBytes,
+                excludingURLs: protectedVaultURLsForPruning()
+            )
+            if result.deletedCount > 0 {
+                let mbFreed = Double(result.freedBytes) / 1_048_576.0
+                lastAutoPruneNoticeText = String(
+                    format: "Auto-freed %.0f MB (%d oldest clip%@ removed)",
+                    mbFreed,
+                    result.deletedCount,
+                    result.deletedCount == 1 ? "" : "s"
+                )
+                refreshVaultUIState()
             }
         }
-        return true
+        return hasSufficientVaultDiskSpace(minimumBytes: Self.lowDiskHardStopBytes)
     }
 
     private func handleTriggerOnMain(now: Date, kind: RecordingTriggerKind) {
@@ -2267,12 +2650,13 @@ final class AppController: NSObject,
             return
         }
 
-        guard hasSufficientVaultDiskSpace() else {
+        guard ensureVaultDiskSpaceAvailable() else {
             lowDiskWarningActive = true
             updateHeaderStatusTexts()
             return
         }
         lowDiskWarningActive = false
+        lastRecordingErrorText = nil
 
         // Start a brand-new AES-256-GCM 1s-chunked vault recording!
         // Enforce strict locked-while-saving invariant: always locked in Live Camera mode,
@@ -2296,7 +2680,16 @@ final class AppController: NSObject,
                 height: activeHeight,
                 hasAudio: recordWithAudio
             )
+            segWriter.onWriteError = { [weak self] writeErr in
+                guard let self = self, !self.isTerminatingApp else { return }
+                self.lastRecordingErrorText = "Recording write error: \(writeErr.localizedDescription)"
+                if self.isRecordingClip {
+                    self.stopCurrentRecordingClip()
+                }
+                self.updateHeaderStatusTexts()
+            }
             isRecordingClip = true
+            activeRecordingClipURL = segWriter.fileURL
             clipTriggeredByMotion = (kind == .motion)
             clipTriggeredBySound = (kind == .sound)
             recordingStartedAt = now
@@ -2318,7 +2711,8 @@ final class AppController: NSObject,
             refreshStatusBarIcon()
             updateHeaderStatusTexts()
         } catch {
-            hudPrimaryLabel.stringValue = "Vault recording error: \(error.localizedDescription)"
+            lastRecordingErrorText = "Vault recording error: \(error.localizedDescription)"
+            hudPrimaryLabel.stringValue = lastRecordingErrorText ?? ""
         }
     }
 
@@ -2344,12 +2738,16 @@ final class AppController: NSObject,
             let writer = self.activeSegmentWriter
             self.activeSegmentWriter = nil
             guard let active = writer else {
-                DispatchQueue.main.async { completion?() }
+                DispatchQueue.main.async {
+                    self.activeRecordingClipURL = nil
+                    completion?()
+                }
                 return
             }
             active.stopAndFinalize { [weak self] _, _, _ in
                 DispatchQueue.main.async {
                     guard let self = self else { return }
+                    self.activeRecordingClipURL = nil
                     if !self.isInPlayerMode && self.vault.isUnlocked {
                         self.vault.lock()
                     }
@@ -2371,6 +2769,7 @@ final class AppController: NSObject,
             activeSegmentWriter = nil
             clearAllPreRollOnQueue()
         }
+        activeRecordingClipURL = nil
         return captured
     }
 
@@ -2381,10 +2780,13 @@ final class AppController: NSObject,
         hudBottomLeftTimestampLabel?.stringValue = ClipTimestampFormatter.format(now)
         sleepAndLock.periodicMaintenanceTick(now: now)
 
-        // Periodic disk space safety check every ~5 seconds while armed or recording
+        // Periodic disk space & microphone health check every ~5 seconds while armed or recording
         if (isArmed || isRecordingClip) && now.timeIntervalSince(lastDiskSpaceCheckAt) >= 5.0 {
             lastDiskSpaceCheckAt = now
-            if !hasSufficientVaultDiskSpace() {
+            cachedVideoAuthorized = (AVCaptureDevice.authorizationStatus(for: .video) == .authorized)
+            cachedAudioAuthorized = (AVCaptureDevice.authorizationStatus(for: .audio) == .authorized)
+            refreshMicHealthStatus()
+            if !ensureVaultDiskSpaceAvailable() {
                 lowDiskWarningActive = true
                 if isRecordingClip {
                     stopCurrentRecordingClip()
@@ -2407,10 +2809,16 @@ final class AppController: NSObject,
             motionThresholdPercent
         )
 
-        // Audio meter & readout (unified [-60 dB .. 0 dB] scale with sound-wake threshold marker)
+        // Audio meter & readout (unified [-60 dB .. 0 dB] scale with live OS-mute / dead-mic alerting)
         if !isAudioRecordingEnabled {
             audioMeterView.fraction = 0.0
+            audioReadoutLabel.textColor = NSColor(calibratedWhite: 0.72, alpha: 1.0)
             audioReadoutLabel.stringValue = "Audio Off (Video-Only)"
+        } else if currentMicHealth.isWarning {
+            audioMeterView.fraction = 0.0
+            audioMeterView.barColor = .systemYellow
+            audioReadoutLabel.textColor = .systemYellow
+            audioReadoutLabel.stringValue = currentMicHealth.shortReadout
         } else if activeAudioActive {
             let normDB = SoundDetector.meterFraction(forDB: Double(latestAudioDB))
             audioMeterView.fraction = normDB
@@ -2420,11 +2828,12 @@ final class AppController: NSObject,
             } else {
                 audioMeterView.barColor = .systemTeal
             }
+            audioReadoutLabel.textColor = NSColor(calibratedWhite: 0.80, alpha: 1.0)
             audioReadoutLabel.stringValue = String(format: "%.0f dB (48 kHz AAC)", latestAudioDB)
         } else {
             audioMeterView.fraction = 0.0
-            let auth = AVCaptureDevice.authorizationStatus(for: .audio)
-            audioReadoutLabel.stringValue = (auth == .authorized) ? "No Mic (Video-Only)" : "Mic Off (Video-Only)"
+            audioReadoutLabel.textColor = NSColor(calibratedWhite: 0.72, alpha: 1.0)
+            audioReadoutLabel.stringValue = cachedAudioAuthorized ? "No Mic (Video-Only)" : "Mic Off (Video-Only)"
         }
 
         // Recording countdown check
@@ -2455,12 +2864,16 @@ final class AppController: NSObject,
             hudRecordingBadge.superview?.isHidden = true
         }
 
-        // Auto-lock idle unlocked Vault Player after 90s of inactivity so an unattended Mac never stays unlocked
+        // Auto-lock idle unlocked Vault Player after 90s of inactivity so an unattended Mac never stays unlocked.
+        // Refresh interaction clock while video is actively playing or scrubbing so finishing/pausing a >90s clip
+        // never triggers an immediate unexpected lock before the user can press Next / Save / Delete!
         if vault.isUnlocked {
             if !isInPlayerMode {
                 vault.lock()
                 refreshVaultUIState()
-            } else if player.rate == 0 && !scrubberBallView.isDraggingBall && now.timeIntervalSince(lastVaultInteractionAt) > 90.0 {
+            } else if player.rate != 0 || scrubberBallView.isDraggingBall {
+                lastVaultInteractionAt = now
+            } else if now.timeIntervalSince(lastVaultInteractionAt) > 90.0 {
                 lockVaultImmediately(keepCurrentStageIfCamera: false)
             }
         }
@@ -2474,24 +2887,35 @@ final class AppController: NSObject,
         #else
         let nightNote = isMaxBrightnessWhenLockedEnabled ? " • ☀ Locked 100% Night Light Ready" : ""
         #endif
+        let pruneNote = lastAutoPruneNoticeText.map { " • \($0)" } ?? ""
 
-        if lowDiskWarningActive {
+        if let recErr = lastRecordingErrorText {
+            statusPillLabel.stringValue = "⚠ RECORDING WRITE ERROR"
+            statusPillLabel.textColor = .systemRed
+            hudPrimaryLabel.stringValue = recErr
+        } else if lowDiskWarningActive {
             statusPillLabel.stringValue = "⚠ LOW DISK SPACE (<200 MB)"
             statusPillLabel.textColor = .systemYellow
-            hudPrimaryLabel.stringValue = "LOW DISK SPACE (<200 MB free): Free disk space or delete old vault clips to continue recording safely."
+            hudPrimaryLabel.stringValue = isAutoPruneOldestEnabled
+                ? "LOW DISK SPACE (<200 MB free): Drive is still full after pruning older vault clips. Free space on disk to resume."
+                : "LOW DISK SPACE (<200 MB free): Free disk space, delete old clips, or enable 'Delete Oldest When Full'."
+        } else if let micWarn = currentMicHealth.hudWarningSummary {
+            statusPillLabel.stringValue = isRecordingClip ? "⚠ REC (NO MIC AUDIO!)" : "⚠ MIC MUTED / NO AUDIO"
+            statusPillLabel.textColor = .systemYellow
+            hudPrimaryLabel.stringValue = micWarn
         } else if isRecordingClip {
             statusPillLabel.stringValue = "● RECORDING • \(lockBadge)"
             statusPillLabel.textColor = .systemRed
-            hudPrimaryLabel.stringValue = "RECORDING TO LOCKED VAULT (\(wakeModeSummary)) • \(activeCameraSummary) • Safe on Exit & Power Loss"
+            hudPrimaryLabel.stringValue = "RECORDING TO LOCKED VAULT (\(wakeModeSummary)) • \(activeCameraSummary)\(pruneNote) • Safe on Exit & Power Loss"
         } else if isArmed {
             statusPillLabel.stringValue = "● ARMED (\(wakeModeSummary)) • \(lockBadge)"
             statusPillLabel.textColor = .systemGreen
-            hudPrimaryLabel.stringValue = "ARMED (\(wakeModeSummary)) • \(activeCameraSummary)\(nightNote) • Lock screen anytime (Ctrl+Cmd+Q)"
+            hudPrimaryLabel.stringValue = "ARMED (\(wakeModeSummary)) • \(activeCameraSummary)\(nightNote)\(pruneNote) • Lock screen anytime (Ctrl+Cmd+Q)"
         } else {
             statusPillLabel.stringValue = "OFFLINE • \(lockBadge)"
             statusPillLabel.textColor = .systemTeal
-            if AVCaptureDevice.authorizationStatus(for: .video) == .authorized {
-                hudPrimaryLabel.stringValue = "LIVE PREVIEW • \(activeCameraSummary) • Press 'Start Motion Detection' to arm"
+            if cachedVideoAuthorized {
+                hudPrimaryLabel.stringValue = "LIVE PREVIEW • \(activeCameraSummary)\(pruneNote) • Press 'Start Motion Detection' to arm"
             }
         }
 
@@ -2580,7 +3004,7 @@ final class AppController: NSObject,
             unlockedClips = []
             clipsTableView.reloadData()
         } else {
-            let activeURL = activeSegmentWriter?.fileURL
+            let activeURL = activeRecordingClipURL
             unlockedClips = vault.listSummaries(excludeActiveURL: activeURL)
             let count = unlockedClips.count
             vaultLockButton.title = "🔓 Lock Vault"
@@ -2944,16 +3368,49 @@ final class AppController: NSObject,
         item.audioTimePitchAlgorithm = .varispeed
         // Keep all AVPlayerItemTracks enabled (disabling audio tracks on fragmented MP4 stalls 12x
         // playback at 0:00 on macOS 27) and mute via AVPlayer.isMuted above 4x or when user mutes.
-        player.isMuted = isPlayerAudioMuted || (selectedPlaybackSpeed > 4.0)
+        syncPlayerMuteStateAndButton()
         player.playImmediately(atRate: selectedPlaybackSpeed)
+    }
+
+    private func syncPlayerMuteStateAndButton() {
+        let speedMuted = selectedPlaybackSpeed > 4.0
+        player.isMuted = isPlayerAudioMuted || speedMuted
+        if speedMuted {
+            playerAudioToggleButton?.title = "🔇 Muted (12x)"
+            playerAudioToggleButton?.contentTintColor = .systemYellow
+        } else if isPlayerAudioMuted {
+            playerAudioToggleButton?.title = "🔇 Audio: OFF"
+            playerAudioToggleButton?.contentTintColor = .systemOrange
+        } else {
+            playerAudioToggleButton?.title = "🔊 Audio: ON"
+            playerAudioToggleButton?.contentTintColor = .systemTeal
+        }
+    }
+
+    private func syncAutoNextControlsUI() {
+        autoNextToggleButton?.title = isAutoNextEnabled ? "⏭ Auto-Next: ON" : "⏹ Auto-Next: OFF"
+        autoNextToggleButton?.contentTintColor = isAutoNextEnabled ? .systemCyan : .systemOrange
+        menuAutoNextItem?.state = isAutoNextEnabled ? .on : .off
+    }
+
+    @objc private func toggleAutoNextClicked() {
+        lastVaultInteractionAt = Date()
+        setAutoNextEnabled(!isAutoNextEnabled)
+    }
+
+    internal func setAutoNextEnabled(_ enabled: Bool) {
+        isAutoNextEnabled = enabled
+        UserDefaults.standard.set(enabled, forKey: Self.autoNextPrefsKey)
+        syncAutoNextControlsUI()
+        if !enabled {
+            isPlayAllSequentialActive = false
+        }
     }
 
     @objc private func togglePlayerMuteClicked() {
         lastVaultInteractionAt = Date()
         isPlayerAudioMuted.toggle()
-        player.isMuted = isPlayerAudioMuted || (selectedPlaybackSpeed > 4.0)
-        playerAudioToggleButton?.title = isPlayerAudioMuted ? "🔇 Audio: OFF" : "🔊 Audio: ON"
-        playerAudioToggleButton?.contentTintColor = isPlayerAudioMuted ? .systemOrange : .systemTeal
+        syncPlayerMuteStateAndButton()
     }
 
     private func handleUserBallScrub(seconds: Double, isDragging: Bool) {
@@ -2987,10 +3444,15 @@ final class AppController: NSObject,
     }
 
     private func handleCurrentClipFinished() {
-        guard isPlayAllSequentialActive else { return }
-        if currentClipIndex + 1 < unlockedClips.count {
+        lastVaultInteractionAt = Date()
+        if isAutoNextEnabled && currentClipIndex + 1 < unlockedClips.count {
             loadAndPlayClip(at: currentClipIndex + 1, autoPlay: true)
+        } else if !isAutoNextEnabled && currentClipIndex + 1 < unlockedClips.count {
+            player.pause()
+            isPlayAllSequentialActive = false
+            nowPlayingMetaLabel.stringValue = "Clip finished • Press Next to play clip \(currentClipIndex + 2) of \(unlockedClips.count)"
         } else {
+            player.pause()
             isPlayAllSequentialActive = false
             nowPlayingMetaLabel.stringValue = "Finished playing all \(unlockedClips.count) vault clips."
         }
@@ -3033,6 +3495,7 @@ final class AppController: NSObject,
     private func setPlaybackSpeed(_ speed: Float) {
         lastVaultInteractionAt = Date()
         selectedPlaybackSpeed = speed
+        syncPlayerMuteStateAndButton()
         if player.rate > 0 {
             applyPlaybackSpeedAndPlay()
         }
@@ -3095,6 +3558,45 @@ final class AppController: NSObject,
         }
     }
 
+    private func persistSaveFolderBookmark(_ dirURL: URL) {
+        if let bookmark = try? dirURL.bookmarkData(
+            options: [.withSecurityScope],
+            includingResourceValuesForKeys: nil,
+            relativeTo: nil
+        ) {
+            UserDefaults.standard.set(bookmark, forKey: Self.saveFolderBookmarkPrefsKey)
+        }
+    }
+
+    private func restoreSavedFolderFromBookmark() {
+        guard let data = UserDefaults.standard.data(forKey: Self.saveFolderBookmarkPrefsKey) else { return }
+        var isStale = false
+        guard let resolved = try? URL(
+            resolvingBookmarkData: data,
+            options: [.withSecurityScope],
+            relativeTo: nil,
+            bookmarkDataIsStale: &isStale
+        ) else {
+            UserDefaults.standard.removeObject(forKey: Self.saveFolderBookmarkPrefsKey)
+            return
+        }
+        guard !vault.isURLInsideVault(resolved) else {
+            UserDefaults.standard.removeObject(forKey: Self.saveFolderBookmarkPrefsKey)
+            return
+        }
+        let scoped = resolved.startAccessingSecurityScopedResource()
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: resolved.path, isDirectory: &isDir), isDir.boolValue else {
+            if scoped { resolved.stopAccessingSecurityScopedResource() }
+            return
+        }
+        chosenSaveDirectoryURL = resolved
+        hasSecurityScopedSaveDir = scoped
+        if isStale {
+            persistSaveFolderBookmark(resolved)
+        }
+    }
+
     private func promptForSaveFolder(completion: @escaping (URL?) -> Void) {
         bringMainWindowToFront()
         let panel = NSOpenPanel()
@@ -3103,7 +3605,7 @@ final class AppController: NSObject,
         panel.allowsMultipleSelection = false
         panel.canCreateDirectories = true
         panel.title = "Choose Folder on Your Mac for 'Save & Next'"
-        panel.message = "Select any folder on your Mac (outside the encrypted vault) where 'Save & Next' should save standard MP4 video copies."
+        panel.message = "Select any folder on your Mac (outside the encrypted vault). Clips saved there are automatically removed from the internal vault after verifying the save."
         panel.prompt = "Choose Save Folder"
 
         panel.beginSheetModal(for: window) { [weak self] resp in
@@ -3111,9 +3613,7 @@ final class AppController: NSObject,
                 completion(nil)
                 return
             }
-            let stdPicked = picked.standardizedFileURL.path
-            let stdVault = self.vault.vaultDirectoryURL.standardizedFileURL.path
-            if stdPicked == stdVault || stdPicked.hasPrefix(stdVault + "/") {
+            if self.vault.isURLInsideVault(picked) {
                 self.showSimpleError("Please choose a folder on your Mac outside the internal Encrypted Vault (for example Desktop, Movies, or Downloads).") {
                     completion(nil)
                 }
@@ -3124,7 +3624,8 @@ final class AppController: NSObject,
             let scoped = picked.startAccessingSecurityScopedResource()
             self.chosenSaveDirectoryURL = picked
             self.hasSecurityScopedSaveDir = scoped
-            self.chooseSaveFolderButton.title = "📁 Save Folder: \(picked.lastPathComponent)"
+            self.persistSaveFolderBookmark(picked)
+            self.chooseSaveFolderButton.title = "📁 \(picked.lastPathComponent)"
             completion(picked)
         }
     }
@@ -3134,6 +3635,44 @@ final class AppController: NSObject,
         promptForSaveFolder { [weak self] dir in
             guard let self = self, let d = dir else { return }
             self.nowPlayingMetaLabel.stringValue = "Save & Next destination set to '\(d.lastPathComponent)' on your Mac."
+        }
+    }
+
+    private func finishVerifiedSaveAndRemoveFromVault(
+        summary: EncryptedClipSummary,
+        savedURL: URL,
+        resumeIndex: Int
+    ) {
+        let folderName = savedURL.deletingLastPathComponent().lastPathComponent
+        let savedNote = "Saved \(savedURL.lastPathComponent) to '\(folderName)' & removed from vault"
+
+        unloadActivePlayerClip()
+        var deleteErrMsg: String? = nil
+        do {
+            try vault.secureDeleteClip(url: summary.url)
+        } catch {
+            deleteErrMsg = error.localizedDescription
+        }
+        refreshVaultUIState()
+
+        let finalNote = deleteErrMsg == nil
+            ? savedNote
+            : "Saved \(savedURL.lastPathComponent) to '\(folderName)' (vault removal failed: \(deleteErrMsg!))"
+
+        if unlockedClips.isEmpty {
+            isPlayAllSequentialActive = false
+            nowPlayingTitleLabel.stringValue = "Clip saved - Vault is now empty"
+            nowPlayingMetaLabel.stringValue = finalNote
+            scrubberBallView.currentSeconds = 0
+            updatePlayerTimeReadout(current: 0, total: 0)
+        } else if resumeIndex < unlockedClips.count {
+            loadAndPlayClip(at: resumeIndex, autoPlay: true)
+            nowPlayingMetaLabel.stringValue = "\(finalNote) • Playing clip \(resumeIndex + 1) of \(unlockedClips.count)"
+        } else {
+            isPlayAllSequentialActive = false
+            let lastIdx = unlockedClips.count - 1
+            loadAndPlayClip(at: lastIdx, autoPlay: false)
+            nowPlayingMetaLabel.stringValue = "\(finalNote) • Reached final remaining clip (\(unlockedClips.count))"
         }
     }
 
@@ -3160,17 +3699,13 @@ final class AppController: NSObject,
             let summary = self.unlockedClips[targetIndex]
             do {
                 let savedURL = try self.vault.exportClipToDirectory(clipURL: summary.url, directoryURL: dirURL)
-                let savedNote = "Saved \(savedURL.lastPathComponent) to '\(dirURL.lastPathComponent)'"
-                if targetIndex + 1 < self.unlockedClips.count {
-                    self.loadAndPlayClip(at: targetIndex + 1, autoPlay: true)
-                    self.nowPlayingMetaLabel.stringValue = "\(savedNote) • Playing next clip"
-                } else {
-                    self.player.pause()
-                    self.isPlayAllSequentialActive = false
-                    self.nowPlayingMetaLabel.stringValue = "\(savedNote) • Reached final clip (\(self.unlockedClips.count) of \(self.unlockedClips.count))"
-                }
+                self.finishVerifiedSaveAndRemoveFromVault(
+                    summary: summary,
+                    savedURL: savedURL,
+                    resumeIndex: targetIndex
+                )
             } catch {
-                self.showSimpleError("Save & Next failed: \(error.localizedDescription)") {}
+                self.showSimpleError("Save & Next failed (vault copy kept safely intact): \(error.localizedDescription)") {}
             }
         }
 
@@ -3223,22 +3758,31 @@ final class AppController: NSObject,
         bringMainWindowToFront()
         lastVaultInteractionAt = Date()
         guard vault.isUnlocked, currentClipIndex >= 0, currentClipIndex < unlockedClips.count else {
-            showSimpleInfo("Select an Unlocked Clip First", detail: "Unlock the vault and select a clip to export a decrypted MP4 copy.")
+            showSimpleInfo("Select an Unlocked Clip First", detail: "Unlock the vault and select a clip to save as a standard MP4.")
             return
         }
-        let summary = unlockedClips[currentClipIndex]
+        let targetIndex = currentClipIndex
+        let summary = unlockedClips[targetIndex]
         let savePanel = NSSavePanel()
         savePanel.allowedContentTypes = [.mpeg4Movie]
         savePanel.nameFieldStringValue = summary.url.deletingPathExtension().lastPathComponent + ".mp4"
         savePanel.title = "Save Decrypted MP4 Clip As..."
-        savePanel.message = "Choose anywhere on your Mac to save a standard MP4 copy outside the encrypted vault."
+        savePanel.message = "Choose anywhere on your Mac outside the vault. Once saved and verified, the clip is removed from the internal vault."
         savePanel.beginSheetModal(for: window) { [weak self] resp in
             guard let self = self, resp == .OK, let dest = savePanel.url else { return }
+            if self.vault.isURLInsideVault(dest) {
+                self.showSimpleError("Please choose a location outside the internal Encrypted Vault (for example Desktop, Movies, or Downloads).") {}
+                return
+            }
             do {
                 try self.vault.exportClipAsMP4(clipURL: summary.url, destinationURL: dest)
-                self.nowPlayingMetaLabel.stringValue = "Saved \(dest.lastPathComponent) to '\(dest.deletingLastPathComponent().lastPathComponent)'"
+                self.finishVerifiedSaveAndRemoveFromVault(
+                    summary: summary,
+                    savedURL: dest,
+                    resumeIndex: targetIndex
+                )
             } catch {
-                self.showSimpleError("Export failed: \(error.localizedDescription)") {}
+                self.showSimpleError("Export failed (vault copy kept safely intact): \(error.localizedDescription)") {}
             }
         }
     }
@@ -3344,7 +3888,13 @@ final class AppController: NSObject,
         refreshVaultUIState()
     }
 
+    internal var isAutoNextEnabledForTesting: Bool { isAutoNextEnabled }
+    internal var isAutoPruneOldestEnabledForTesting: Bool { isAutoPruneOldestEnabled }
+
     internal func teardownUIForLifecycleTesting() {
+        hoverTooltipController?.teardown()
+        coreAudioMicMonitor.stopMonitoring()
+        removeCaptureRecoveryObservers()
         if let item = statusItem {
             NSStatusBar.system.removeStatusItem(item)
             statusItem = nil
@@ -3357,7 +3907,11 @@ final class AppController: NSObject,
     }
 
     @objc private func openPrivacySettingsClicked() {
-        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Camera") {
+        let vStatus = AVCaptureDevice.authorizationStatus(for: .video)
+        let target = (vStatus != .authorized)
+            ? "x-apple.systempreferences:com.apple.preference.security?Privacy_Camera"
+            : "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"
+        if let url = URL(string: target) {
             NSWorkspace.shared.open(url)
         }
     }
@@ -3376,21 +3930,23 @@ final class AppController: NSObject,
         let alert = NSAlert()
         alert.alertStyle = .informational
         alert.icon = NSApp.applicationIconImage
-        alert.messageText = "Max Watch (v1.4.0)"
+        alert.messageText = "Max Watch (v1.5.0)"
         alert.informativeText = """
         \(platformIntro)
 
         • Zero network access (sandboxed offline at the macOS kernel level)
+        • Live microphone mute / 0% input / dead-silence detection with one-click recovery
         • Additive "Also Wake on Sound?" with interactive pop-up sound-level checkpoints ("Normal Talking Voice", whispers, footsteps, knocks)
         \(lockedDisplayBullet)
+        • Optional "Delete Oldest When Full" disk protection (default OFF)
         • 1.25-second RAM Pre-Roll captures the moment right before motion or sound triggers
         • Vault stays strictly locked while arming & saving clips against room tampering
         • Unambiguous international computer-time stamp on every clip
         • One-click Audio ON / OFF switch for video-with-audio or silent video-only capture
-        • AES-256-GCM encrypted vault + password-locked Play All
+        • AES-256-GCM encrypted vault + password-locked Play All & Auto-Next toggle
         • 1-second power-cut-safe recording + clean exit save
         • Fast-drag timeline scrubber ball + 1x / 4x / 12x playback
-        • One-click Save & Next (to any Mac folder) + Delete & Next
+        • One-click Save & Next (verified export + automatic vault cleanup) + Delete & Next
 
         Stay safe, stay peaceful, and take good care of each other.
         """

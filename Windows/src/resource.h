@@ -14,6 +14,7 @@
 #define IDM_REC_EXPORT_MP4            1104
 #define IDM_REC_TOGGLE_WAKE_SOUND     1105
 #define IDM_REC_TOGGLE_MAX_BRIGHTNESS 1106
+#define IDM_REC_TOGGLE_AUTO_PRUNE     1107
 
 #define IDM_PLAY_ALL                1201
 #define IDM_PLAY_PAUSE              1202
@@ -25,6 +26,7 @@
 #define IDM_PLAY_NEXT_CLIP          1208
 #define IDM_PLAY_SAVE_AND_NEXT      1209
 #define IDM_PLAY_DELETE_AND_NEXT    1210
+#define IDM_PLAY_TOGGLE_AUTO_NEXT   1211
 
 #define IDM_WIN_SHOW_MAIN           1301
 #define IDM_WIN_SWITCH_MODE         1302

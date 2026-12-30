@@ -465,6 +465,27 @@ void AppWindow::loadPreferences() {
         if (RegQueryValueExW(hKey, L"MaxBrightnessWhenLocked", nullptr, nullptr, reinterpret_cast<LPBYTE>(&maxBr), &sz) == ERROR_SUCCESS) {
             maxBrightDefault = (maxBr != 0);
         }
+        sz = sizeof(DWORD);
+        DWORD autoNextVal = 1;
+        if (RegQueryValueExW(hKey, L"AutoNextEnabled", nullptr, nullptr, reinterpret_cast<LPBYTE>(&autoNextVal), &sz) == ERROR_SUCCESS) {
+            isAutoNextEnabled_ = (autoNextVal != 0);
+        }
+        sz = sizeof(DWORD);
+        DWORD autoPruneVal = 0;
+        if (RegQueryValueExW(hKey, L"AutoPruneOldestOnLowDisk", nullptr, nullptr, reinterpret_cast<LPBYTE>(&autoPruneVal), &sz) == ERROR_SUCCESS) {
+            isAutoPruneOldestEnabled_ = (autoPruneVal != 0);
+        }
+        wchar_t savedFolderBuf[1024]{};
+        DWORD folderBytes = sizeof(savedFolderBuf);
+        DWORD folderType = 0;
+        if (RegQueryValueExW(hKey, L"ChosenSaveFolder", nullptr, &folderType, reinterpret_cast<LPBYTE>(savedFolderBuf), &folderBytes) == ERROR_SUCCESS &&
+            folderType == REG_SZ && savedFolderBuf[0] != L'\0') {
+            std::wstring candidate(savedFolderBuf);
+            std::error_code ec;
+            if (!vault_.isPathInsideVault(candidate) && std::filesystem::is_directory(std::filesystem::path(candidate), ec)) {
+                chosenSaveFolder_ = std::move(candidate);
+            }
+        }
         RegCloseKey(hKey);
     }
 
@@ -485,11 +506,19 @@ void AppWindow::savePreferences() const {
         DWORD wakeSoundVal = isWakeOnSoundEnabled_ ? 1 : 0;
         DWORD soundSensVal = static_cast<DWORD>(std::lround(capture_.soundDetector().sensitivityPercent()));
         DWORD maxBrightVal = sleepAndLock_.isMaxBrightnessWhenLocked() ? 1 : 0;
+        DWORD autoNextVal = isAutoNextEnabled_ ? 1 : 0;
+        DWORD autoPruneVal = isAutoPruneOldestEnabled_ ? 1 : 0;
         RegSetValueExW(hKey, L"RecordAudioEnabled", 0, REG_DWORD, reinterpret_cast<const BYTE*>(&audioVal), sizeof(DWORD));
         RegSetValueExW(hKey, L"SensitivityPercent", 0, REG_DWORD, reinterpret_cast<const BYTE*>(&sensVal), sizeof(DWORD));
         RegSetValueExW(hKey, L"WakeOnSoundEnabled", 0, REG_DWORD, reinterpret_cast<const BYTE*>(&wakeSoundVal), sizeof(DWORD));
         RegSetValueExW(hKey, L"SoundSensitivityPercent", 0, REG_DWORD, reinterpret_cast<const BYTE*>(&soundSensVal), sizeof(DWORD));
         RegSetValueExW(hKey, L"MaxBrightnessWhenLocked", 0, REG_DWORD, reinterpret_cast<const BYTE*>(&maxBrightVal), sizeof(DWORD));
+        RegSetValueExW(hKey, L"AutoNextEnabled", 0, REG_DWORD, reinterpret_cast<const BYTE*>(&autoNextVal), sizeof(DWORD));
+        RegSetValueExW(hKey, L"AutoPruneOldestOnLowDisk", 0, REG_DWORD, reinterpret_cast<const BYTE*>(&autoPruneVal), sizeof(DWORD));
+        if (!chosenSaveFolder_.empty()) {
+            DWORD cb = static_cast<DWORD>((chosenSaveFolder_.size() + 1) * sizeof(wchar_t));
+            RegSetValueExW(hKey, L"ChosenSaveFolder", 0, REG_SZ, reinterpret_cast<const BYTE*>(chosenSaveFolder_.c_str()), cb);
+        }
         RegCloseKey(hKey);
     }
 }
@@ -597,6 +626,8 @@ void AppWindow::buildMenuBar() {
                 IDM_REC_TOGGLE_WAKE_SOUND, L"Also &Wake on Sound (Additive to Motion)");
     AppendMenuW(recMenu, MF_STRING | (sleepAndLock_.isMaxBrightnessWhenLocked() ? MF_CHECKED : MF_UNCHECKED),
                 IDM_REC_TOGGLE_MAX_BRIGHTNESS, L"&Max Screen Brightness When Locked (Night Visibility)");
+    AppendMenuW(recMenu, MF_STRING | (isAutoPruneOldestEnabled_ ? MF_CHECKED : MF_UNCHECKED),
+                IDM_REC_TOGGLE_AUTO_PRUNE, L"&Delete Oldest Clips When Disk Full");
     AppendMenuW(recMenu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(recMenu, MF_STRING, IDM_REC_CHOOSE_SAVE_FOLDER, L"Choose '&Save & Next' Folder...\tCtrl+Shift+S");
     AppendMenuW(recMenu, MF_STRING, IDM_REC_EXPORT_MP4, L"&Save Current Clip As MP4...\tCtrl+E");
@@ -611,6 +642,8 @@ void AppWindow::buildMenuBar() {
     AppendMenuW(playMenu, MF_STRING, IDM_PLAY_SPEED_12X, L"Ultra Speed (1&2x)\tCtrl+3");
     AppendMenuW(playMenu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(playMenu, MF_STRING, IDM_PLAY_MUTE_TOGGLE, L"&Mute / Unmute Playback Audio\tCtrl+Shift+M");
+    AppendMenuW(playMenu, MF_STRING | (isAutoNextEnabled_ ? MF_CHECKED : MF_UNCHECKED),
+                IDM_PLAY_TOGGLE_AUTO_NEXT, L"Auto-&Next After Clip Ends\tCtrl+Shift+N");
     AppendMenuW(playMenu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(playMenu, MF_STRING, IDM_PLAY_PREV_CLIP, L"Pre&vious Clip\t[");
     AppendMenuW(playMenu, MF_STRING, IDM_PLAY_NEXT_CLIP, L"&Next Clip\t]");
@@ -639,6 +672,7 @@ void AppWindow::createAcceleratorTable() {
         {FVIRTKEY | FCONTROL, '2', IDM_PLAY_SPEED_4X},
         {FVIRTKEY | FCONTROL, '3', IDM_PLAY_SPEED_12X},
         {FVIRTKEY | FCONTROL | FSHIFT, 'M', IDM_PLAY_MUTE_TOGGLE},
+        {FVIRTKEY | FCONTROL | FSHIFT, 'N', IDM_PLAY_TOGGLE_AUTO_NEXT},
         {FVIRTKEY, VK_OEM_4, IDM_PLAY_PREV_CLIP},
         {FVIRTKEY, VK_OEM_6, IDM_PLAY_NEXT_CLIP},
         {FVIRTKEY | FCONTROL, 'S', IDM_PLAY_SAVE_AND_NEXT},
@@ -771,6 +805,8 @@ void AppWindow::showTrayContextMenu() {
                 IDM_REC_TOGGLE_WAKE_SOUND, L"Also Wake on Sound (Additive)");
     AppendMenuW(m, MF_STRING | (sleepAndLock_.isMaxBrightnessWhenLocked() ? MF_CHECKED : MF_UNCHECKED),
                 IDM_REC_TOGGLE_MAX_BRIGHTNESS, L"Max Brightness When Locked (Night)");
+    AppendMenuW(m, MF_STRING | (isAutoPruneOldestEnabled_ ? MF_CHECKED : MF_UNCHECKED),
+                IDM_REC_TOGGLE_AUTO_PRUNE, L"Delete Oldest When Full");
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(m, MF_STRING, IDM_PLAY_ALL, L"Play All Clips...");
     AppendMenuW(m, MF_STRING, IDM_APP_LOCK_VAULT, L"Lock Vault Now");
@@ -1504,8 +1540,14 @@ void AppWindow::renderSceneToTarget(ID2D1RenderTarget* rt, float widthDip, float
 
         std::wstring pillTxt;
         D2D1_COLOR_F pillColor;
+        auto micH = capture_.micHealth();
+        bool micWarn = isAudioRecordingEnabled_ &&
+            (micH == MicHealthKind::MutedByOS || micH == MicHealthKind::ZeroInputGain || micH == MicHealthKind::DigitalSilenceFlatline);
         if (lowDiskSpaceWarning_) {
             pillTxt = L"⚠ LOW DISK SPACE (<200 MB)";
+            pillColor = rgba(1.0f, 0.84f, 0.22f, 1.0f);
+        } else if (micWarn) {
+            pillTxt = isRecordingClip_ ? L"⚠ REC (NO MIC AUDIO!)" : L"⚠ MIC MUTED / NO AUDIO";
             pillColor = rgba(1.0f, 0.84f, 0.22f, 1.0f);
         } else if (isRecordingClip_) {
             pillTxt = L"● RECORDING • LOCKED VAULT";
@@ -1690,19 +1732,34 @@ void AppWindow::renderSceneToTarget(ID2D1RenderTarget* rt, float widthDip, float
             triggerBadge = L"Sound Wake";
         }
 
+        auto micH = capture_.micHealth();
+        bool micWarn = isAudioRecordingEnabled_ &&
+            (micH == MicHealthKind::MutedByOS || micH == MicHealthKind::ZeroInputGain || micH == MicHealthKind::DigitalSilenceFlatline);
+        std::wstring pruneNote = lastAutoPruneNotice_.empty() ? L"" : (L" • " + lastAutoPruneNotice_);
+
         std::wstring hudText;
         if (capture_.isCameraPermissionDenied()) {
             hudText = L"Camera permission needed: click 'Open Windows Camera & Mic Settings' to allow access.";
         } else if (lowDiskSpaceWarning_) {
-            hudText = L"⚠ LOW DISK SPACE (<200 MB free): Free disk space or delete old vault clips to continue recording.";
+            hudText = isAutoPruneOldestEnabled_
+                ? L"⚠ LOW DISK SPACE (<200 MB free): Drive is still full after pruning older vault clips."
+                : L"⚠ LOW DISK SPACE (<200 MB free): Free disk space, delete old clips, or enable 'Delete Oldest When Full'.";
+        } else if (micWarn) {
+            if (micH == MicHealthKind::MutedByOS) {
+                hudText = L"⚠ MICROPHONE MUTED IN WINDOWS: Clips will have NO audio until unmuted. Click 'Fix Mic'.";
+            } else if (micH == MicHealthKind::ZeroInputGain) {
+                hudText = L"⚠ MICROPHONE VOLUME IS 0% IN WINDOWS: Clips will have NO audio. Click 'Fix Mic'.";
+            } else {
+                hudText = L"⚠ MICROPHONE STREAM IS PURE SILENCE: Check mic switch or Windows Sound Input settings.";
+            }
         } else if (isRecordingClip_) {
-            hudText = L"● RECORDING (" + triggerBadge + L") • " + capture_.activeSummaryWide();
+            hudText = L"● RECORDING (" + triggerBadge + L") • " + capture_.activeSummaryWide() + pruneNote;
         } else if (isArmed_) {
             std::wstring nightTag = sleepAndLock_.isMaxBrightnessWhenLocked() ? L" • ☀ Night Lock Light Ready" : L"";
             hudText = L"● ARMED (" + (wakeSoundActive ? std::wstring(L"Motion + Sound") : std::wstring(L"Motion")) +
-                      L") • " + capture_.activeSummaryWide() + nightTag;
+                      L") • " + capture_.activeSummaryWide() + nightTag + pruneNote;
         } else {
-            hudText = L"LIVE MONITOR • " + capture_.activeSummaryWide();
+            hudText = L"LIVE MONITOR • " + capture_.activeSummaryWide() + pruneNote;
         }
         float hudW = std::min((previewR.right - previewR.left) - 270.0f, measureTextWidth(hudText, fmtBodySemiBold_.Get(), 950.0f) + 26.0f);
         hudW = std::max(220.0f, hudW);
@@ -1715,7 +1772,20 @@ void AppWindow::renderSceneToTarget(ID2D1RenderTarget* rt, float widthDip, float
             rt->DrawRoundedRectangle(D2D1::RoundedRect(hudBoxR, 8.0f, 8.0f), hBd.Get(), 1.0f);
             drawTextLine(rt, hudText, fmtBodySemiBold_.Get(),
                          D2D1::RectF(hudBoxR.left + 12.0f, hudBoxR.top, hudBoxR.right - 12.0f, hudBoxR.bottom),
-                         rgba(1, 1, 1, 1));
+                         micWarn ? rgba(1.0f, 0.86f, 0.24f, 1.0f) : rgba(1, 1, 1, 1));
+        }
+
+        if (micWarn && !capture_.isCameraPermissionDenied()) {
+            std::wstring fixLabel = (micH == MicHealthKind::MutedByOS)
+                ? L"⚠ Unmute Mic / Fix Audio"
+                : (micH == MicHealthKind::ZeroInputGain ? L"⚠ Raise Mic Volume (0%)" : L"⚠ Mic Silent - Sound Settings");
+            drawButton(
+                rt,
+                static_cast<int>(HitId::RecFixMicBtn),
+                D2D1::RectF(previewR.left + 12.0f, hudBoxR.bottom + 8.0f, previewR.left + 236.0f, hudBoxR.bottom + 38.0f),
+                fixLabel,
+                ButtonStyle::Yellow
+            );
         }
 
         // Top-Right Red REC Badge (when recording motion and/or sound)
@@ -1819,8 +1889,14 @@ void AppWindow::renderSceneToTarget(ID2D1RenderTarget* rt, float widthDip, float
                      audioFrac, soundThreshFrac, audBarCol);
 
         std::wstring audTxt;
+        D2D1_COLOR_F audTxtColor = rgba(0.80f, 0.84f, 0.90f, 1.0f);
         if (!isAudioRecordingEnabled_) {
             audTxt = L"Audio Off (Video-Only)";
+        } else if (micWarn) {
+            audTxtColor = rgba(1.0f, 0.84f, 0.22f, 1.0f);
+            if (micH == MicHealthKind::MutedByOS) audTxt = L"⚠ MIC MUTED (No Audio!)";
+            else if (micH == MicHealthKind::ZeroInputGain) audTxt = L"⚠ MIC 0% GAIN (No Audio!)";
+            else audTxt = L"⚠ SILENT MIC (All-Zero!)";
         } else if (!capture_.isMicOpen()) {
             audTxt = L"Mic Off (Video-Only)";
         } else {
@@ -1829,7 +1905,7 @@ void AppWindow::renderSceneToTarget(ID2D1RenderTarget* rt, float widthDip, float
             audTxt = ab;
         }
         drawTextLine(rt, audTxt, fmtMonoSemiBold_.Get(), D2D1::RectF(readoutL, row3Y, rightCtlL - 10.0f, row3Y + 24.0f),
-                     rgba(0.80f, 0.84f, 0.90f, 1.0f));
+                     audTxtColor);
 
         float halfSeg = (rightCtlW - 4.0f) * 0.5f;
         drawButton(rt, static_cast<int>(HitId::RecAudioOnSeg),
@@ -1873,24 +1949,30 @@ void AppWindow::renderSceneToTarget(ID2D1RenderTarget* rt, float widthDip, float
             wakeSoundActive ? rgba(1.0f, 0.80f, 0.26f, 1.0f) : rgba(0.66f, 0.70f, 0.78f, 1.0f)
         );
 
-        // Row 5: Default-ON "☀ Max Brightness When Locked" Checkbox + Night Visibility Explanation
+        // Row 5: Default-ON "☀ Max Brightness When Locked" + Default-OFF "Delete Oldest When Full"
         bool maxBrChecked = sleepAndLock_.isMaxBrightnessWhenLocked();
         drawCheckboxRow(
             rt,
             static_cast<int>(HitId::RecMaxBrightnessToggle),
-            D2D1::RectF(labelL, row5Y, labelL + 224.0f, row5Y + 24.0f),
+            D2D1::RectF(labelL, row5Y, labelL + 226.0f, row5Y + 24.0f),
             maxBrChecked,
             L"☀ Max Brightness When Locked",
             rgba(1.0f, 0.82f, 0.22f, 1.0f),
             true
         );
-        std::wstring brightDesc = maxBrChecked
-            ? L"Default ON — keeps lock screen / screensaver at 100% brightness while armed so pitch-dark rooms stay visible"
-            : L"Off — screen brightness & display sleep follow normal Windows settings while locked";
+        drawCheckboxRow(
+            rt,
+            static_cast<int>(HitId::RecAutoPruneToggle),
+            D2D1::RectF(labelL + 242.0f, row5Y, labelL + 446.0f, row5Y + 24.0f),
+            isAutoPruneOldestEnabled_,
+            L"Delete Oldest When Full",
+            rgba(0.24f, 0.82f, 0.98f, 1.0f),
+            true
+        );
         drawTextLine(
-            rt, brightDesc, fmtSubSmall_.Get(),
-            D2D1::RectF(labelL + 234.0f, row5Y, deckR.right - 16.0f, row5Y + 24.0f),
-            maxBrChecked ? rgba(0.95f, 0.88f, 0.64f, 1.0f) : rgba(0.64f, 0.68f, 0.74f, 1.0f)
+            rt, L"Hover any setting for 1s to see details", fmtSubSmall_.Get(),
+            D2D1::RectF(labelL + 454.0f, row5Y, deckR.right - 16.0f, row5Y + 24.0f),
+            rgba(0.68f, 0.72f, 0.78f, 1.0f)
         );
 
         // Footer Note
@@ -1961,30 +2043,39 @@ void AppWindow::renderSceneToTarget(ID2D1RenderTarget* rt, float widthDip, float
             const float hBtnY2 = hdrR.bottom - 10.0f;
 
             drawButton(rt, static_cast<int>(HitId::PlayerLockAndCamBtn),
-                       D2D1::RectF(rEdge - 166.0f, hBtnY1, rEdge, hBtnY2),
-                       L"🔒 Lock & Live Camera", ButtonStyle::Green);
-            rEdge -= 174.0f;
+                       D2D1::RectF(rEdge - 144.0f, hBtnY1, rEdge, hBtnY2),
+                       L"🔒 Lock & Camera", ButtonStyle::Green);
+            rEdge -= 150.0f;
 
             drawButton(rt, static_cast<int>(HitId::PlayerSaveAsBtn),
-                       D2D1::RectF(rEdge - 86.0f, hBtnY1, rEdge, hBtnY2),
+                       D2D1::RectF(rEdge - 82.0f, hBtnY1, rEdge, hBtnY2),
                        L"Save As...", ButtonStyle::Neutral);
-            rEdge -= 94.0f;
+            rEdge -= 88.0f;
 
             std::wstring folderLabel = chosenSaveFolder_.empty()
-                ? L"📁 Save Folder: Choose..."
-                : (L"📁 Save Folder: " + std::filesystem::path(chosenSaveFolder_).filename().wstring());
-            float folderW = std::clamp(measureTextWidth(folderLabel, fmtBodySemiBold_.Get(), 260.0f) + 22.0f, 168.0f, 220.0f);
+                ? L"📁 Save Folder..."
+                : (L"📁 " + std::filesystem::path(chosenSaveFolder_).filename().wstring());
+            float folderW = std::clamp(measureTextWidth(folderLabel, fmtBodySemiBold_.Get(), 160.0f) + 20.0f, 114.0f, 148.0f);
             drawButton(rt, static_cast<int>(HitId::PlayerChooseFolderBtn),
                        D2D1::RectF(rEdge - folderW, hBtnY1, rEdge, hBtnY2),
                        folderLabel, ButtonStyle::Neutral);
-            rEdge -= (folderW + 8.0f);
+            rEdge -= (folderW + 6.0f);
 
-            bool muted = player_.isMuted();
-            drawButton(rt, static_cast<int>(HitId::PlayerAudioMuteBtn),
-                       D2D1::RectF(rEdge - 118.0f, hBtnY1, rEdge, hBtnY2),
-                       muted ? L"🔇 Audio: OFF" : L"🔊 Audio: ON",
-                       muted ? ButtonStyle::Red : ButtonStyle::Teal);
+            drawButton(rt, static_cast<int>(HitId::PlayerAutoNextBtn),
+                       D2D1::RectF(rEdge - 122.0f, hBtnY1, rEdge, hBtnY2),
+                       isAutoNextEnabled_ ? L"⏭ Auto-Next: ON" : L"⏹ Auto-Next: OFF",
+                       isAutoNextEnabled_ ? ButtonStyle::Cyan : ButtonStyle::Neutral);
             rEdge -= 128.0f;
+
+            bool speedMuted = selectedPlaybackSpeed_ > 4.0f;
+            bool muted = player_.isMuted();
+            std::wstring audioLabel = speedMuted ? L"🔇 Muted (12x)" : (muted ? L"🔇 Audio: OFF" : L"🔊 Audio: ON");
+            ButtonStyle audioStyle = speedMuted ? ButtonStyle::Yellow : (muted ? ButtonStyle::Red : ButtonStyle::Teal);
+            drawButton(rt, static_cast<int>(HitId::PlayerAudioMuteBtn),
+                       D2D1::RectF(rEdge - 114.0f, hBtnY1, rEdge, hBtnY2),
+                       audioLabel,
+                       audioStyle);
+            rEdge -= 122.0f;
 
             drawTextLine(rt, nowPlayingTitle_, fmtBodyBold_.Get(),
                          D2D1::RectF(hdrR.left + 14.0f, hdrR.top + 6.0f, std::max(hdrR.left + 60.0f, rEdge), hdrR.top + 28.0f),
@@ -2071,6 +2162,109 @@ void AppWindow::renderSceneToTarget(ID2D1RenderTarget* rt, float widthDip, float
             }
         }
     }
+
+    // Silent, minimal 1-second delayed hover tooltip on setting-toggle buttons (drawn topmost, never blocks input!)
+    drawDelayedSettingTooltip(rt, widthDip, heightDip);
+}
+
+std::wstring AppWindow::settingTooltipTextForHit(int hitId) const {
+    switch (static_cast<HitId>(hitId)) {
+    case HitId::RecAudioOnSeg:
+    case HitId::RecAudioOffSeg:
+        return L"Turns microphone recording ON or OFF. When OFF, Max Watch records silent video-only clips.";
+    case HitId::RecWakeOnSoundToggle:
+        return L"Starts recording on room sound in addition to motion. Motion detection always stays active.";
+    case HitId::RecMaxBrightnessToggle:
+        return L"Default ON. Keeps your locked screen awake at 100% brightness while armed so dark rooms stay visible at night.";
+    case HitId::RecAutoPruneToggle:
+        return L"Default OFF. When disk space gets low (<500 MB free), automatically deletes the oldest vault clips so new recordings can continue.";
+    case HitId::PlayerAudioMuteBtn:
+        if (selectedPlaybackSpeed_ > 4.0f) {
+            return L"Playback audio is automatically muted at 12x speed. Switch to 1x or 4x to listen.";
+        }
+        return L"Mutes or unmutes playback speakers in the Vault Player. Does not change microphone recording.";
+    case HitId::PlayerAutoNextBtn:
+        return L"ON (default): automatically plays the next clip when one ends. OFF: stops at the end of each clip until you press Next.";
+    default:
+        return {};
+    }
+}
+
+void AppWindow::cancelSettingHoverTooltip() {
+    tooltipHoverHitId_ = 0;
+    tooltipDismissedByInteraction_ = true;
+}
+
+void AppWindow::drawDelayedSettingTooltip(ID2D1RenderTarget* rt, float widthDip, float heightDip) {
+    if (tooltipDismissedByInteraction_ || tooltipHoverHitId_ == 0 || hoveredHitId_ != tooltipHoverHitId_) {
+        return;
+    }
+    if (draggingSensitivity_ || draggingSoundSensitivity_ || draggingScrubber_ || pressedHitId_ != 0) {
+        return;
+    }
+    double hoverSec = std::chrono::duration<double>(std::chrono::steady_clock::now() - tooltipHoverStartSteady_).count();
+    if (hoverSec < 1.0) {
+        return;
+    }
+
+    std::wstring tipText = settingTooltipTextForHit(tooltipHoverHitId_);
+    if (tipText.empty()) return;
+
+    // Locate anchor rect of hovered setting control
+    D2D1_RECT_F anchor{};
+    bool found = false;
+    for (const auto& hz : hitZones_) {
+        if (hz.id == tooltipHoverHitId_) {
+            anchor = hz.rect;
+            found = true;
+            break;
+        }
+    }
+    if (!found) return;
+
+    const float padX = 11.0f;
+    const float padY = 7.0f;
+    const float maxTextW = 292.0f;
+
+    ComPtr<IDWriteTextLayout> layout;
+    if (!dwriteFactory_ || !fmtSubSmall_) return;
+    fmtSubSmall_->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+    HRESULT hr = dwriteFactory_->CreateTextLayout(
+        tipText.c_str(),
+        static_cast<UINT32>(tipText.size()),
+        fmtSubSmall_.Get(),
+        maxTextW,
+        140.0f,
+        &layout
+    );
+    fmtSubSmall_->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+    if (FAILED(hr) || !layout) return;
+
+    DWRITE_TEXT_METRICS m{};
+    layout->GetMetrics(&m);
+    float boxW = std::ceil(m.widthIncludingTrailingWhitespace) + padX * 2.0f;
+    float boxH = std::ceil(m.height) + padY * 2.0f;
+
+    float cx = (anchor.left + anchor.right) * 0.5f;
+    float x = std::clamp(cx - boxW * 0.5f, 10.0f, std::max(10.0f, widthDip - boxW - 10.0f));
+    float y = anchor.top - boxH - 8.0f;
+    if (y < 10.0f) {
+        y = std::min(heightDip - boxH - 10.0f, anchor.bottom + 8.0f);
+    }
+
+    D2D1_RECT_F boxR = D2D1::RectF(x, y, x + boxW, y + boxH);
+    D2D1_RECT_F shadowR = D2D1::RectF(x + 2.0f, y + 3.0f, x + boxW + 2.0f, y + boxH + 3.0f);
+
+    ComPtr<ID2D1SolidColorBrush> shBr, bgBr, bdBr, txtBr;
+    rt->CreateSolidColorBrush(rgba(0.0f, 0.0f, 0.0f, 0.45f), &shBr);
+    rt->CreateSolidColorBrush(rgba(0.06f, 0.08f, 0.13f, 0.96f), &bgBr);
+    rt->CreateSolidColorBrush(rgba(1.0f, 1.0f, 1.0f, 0.18f), &bdBr);
+    rt->CreateSolidColorBrush(rgba(0.95f, 0.96f, 0.99f, 1.0f), &txtBr);
+
+    rt->FillRoundedRectangle(D2D1::RoundedRect(shadowR, 7.0f, 7.0f), shBr.Get());
+    rt->FillRoundedRectangle(D2D1::RoundedRect(boxR, 7.0f, 7.0f), bgBr.Get());
+    rt->DrawRoundedRectangle(D2D1::RoundedRect(boxR, 7.0f, 7.0f), bdBr.Get(), 1.0f);
+    rt->DrawTextLayout(D2D1::Point2F(x + padX, y + padY), layout.Get(), txtBr.Get());
 }
 
 // -----------------------------------------------------------------------------
@@ -2097,6 +2291,7 @@ int AppWindow::hitTestAt(D2D1_POINT_2F ptDip) const {
 
 void AppWindow::onMouseDown(D2D1_POINT_2F ptDip) {
     lastVaultInteractionSteady_ = std::chrono::steady_clock::now();
+    cancelSettingHoverTooltip();
     int hit = hitTestAt(ptDip);
     pressedHitId_ = hit;
 
@@ -2127,7 +2322,18 @@ void AppWindow::onMouseDown(D2D1_POINT_2F ptDip) {
 }
 
 void AppWindow::onMouseMove(D2D1_POINT_2F ptDip) {
+    if (!mouseLeaveTrackingActive_ && hwnd_) {
+        TRACKMOUSEEVENT tme{};
+        tme.cbSize = sizeof(tme);
+        tme.dwFlags = TME_LEAVE;
+        tme.hwndTrack = hwnd_;
+        if (TrackMouseEvent(&tme)) {
+            mouseLeaveTrackingActive_ = true;
+        }
+    }
+
     if (draggingSensitivity_) {
+        cancelSettingHoverTooltip();
         float leftX = sensitivityRectDip_.left + 8.0f;
         float rightX = sensitivityRectDip_.right - 8.0f;
         float frac = std::clamp((ptDip.x - leftX) / std::max(1.0f, rightX - leftX), 0.0f, 1.0f);
@@ -2139,6 +2345,7 @@ void AppWindow::onMouseMove(D2D1_POINT_2F ptDip) {
     }
 
     if (draggingSoundSensitivity_) {
+        cancelSettingHoverTooltip();
         float leftX = soundSensitivityRectDip_.left + 8.0f;
         float rightX = soundSensitivityRectDip_.right - 8.0f;
         float frac = std::clamp((ptDip.x - leftX) / std::max(1.0f, rightX - leftX), 0.0f, 1.0f);
@@ -2155,6 +2362,7 @@ void AppWindow::onMouseMove(D2D1_POINT_2F ptDip) {
     }
 
     if (draggingScrubber_) {
+        cancelSettingHoverTooltip();
         lastVaultInteractionSteady_ = std::chrono::steady_clock::now();
         float leftX = scrubberRectDip_.left + 14.0f;
         float rightX = scrubberRectDip_.right - 14.0f;
@@ -2168,6 +2376,14 @@ void AppWindow::onMouseMove(D2D1_POINT_2F ptDip) {
     int newHover = hitTestAt(ptDip);
     if (newHover != hoveredHitId_) {
         hoveredHitId_ = newHover;
+        if (!settingTooltipTextForHit(newHover).empty()) {
+            tooltipHoverHitId_ = newHover;
+            tooltipHoverStartSteady_ = std::chrono::steady_clock::now();
+            tooltipDismissedByInteraction_ = false;
+        } else {
+            tooltipHoverHitId_ = 0;
+            tooltipDismissedByInteraction_ = false;
+        }
         InvalidateRect(hwnd_, nullptr, FALSE);
     }
 }
@@ -2212,6 +2428,7 @@ void AppWindow::onMouseUp(D2D1_POINT_2F ptDip) {
 }
 
 void AppWindow::onMouseWheel(short wheelDelta, D2D1_POINT_2F ptDip) {
+    cancelSettingHoverTooltip();
     if (vault_.isUnlocked() &&
         ptDip.x >= sidebarListRectDip_.left && ptDip.x <= sidebarListRectDip_.right &&
         ptDip.y >= sidebarListRectDip_.top && ptDip.y <= sidebarListRectDip_.bottom) {
@@ -2223,12 +2440,13 @@ void AppWindow::onMouseWheel(short wheelDelta, D2D1_POINT_2F ptDip) {
 
 void AppWindow::dispatchHitCommand(int hitId) {
     lastVaultInteractionSteady_ = std::chrono::steady_clock::now();
+    cancelSettingHoverTooltip();
 
     if (hitId >= static_cast<int>(HitId::SidebarClipRowBase) &&
         hitId < static_cast<int>(HitId::PlayerLockedUnlockBtn)) {
         int idx = hitId - static_cast<int>(HitId::SidebarClipRowBase);
         if (vault_.isUnlocked() && idx >= 0 && idx < static_cast<int>(unlockedClips_.size())) {
-            isPlayAllSequential_ = false;
+            isPlayAllSequential_ = isAutoNextEnabled_;
             setStageMode(true);
             loadAndPlayClip(idx, true);
         }
@@ -2252,16 +2470,19 @@ void AppWindow::dispatchHitCommand(int hitId) {
         }
         break;
     case HitId::RecOpenPrivacySettings: openWindowsPrivacySettings(); break;
+    case HitId::RecFixMicBtn:           fixMicAction(); break;
     case HitId::RecCameraPopup:         showCameraPopupMenu(); break;
     case HitId::RecMicPopup:            showMicPopupMenu(); break;
     case HitId::RecAudioOnSeg:          setRecordAudioEnabled(true); break;
     case HitId::RecAudioOffSeg:         setRecordAudioEnabled(false); break;
     case HitId::RecWakeOnSoundToggle:   setWakeOnSoundEnabled(!isWakeOnSoundEnabled_); break;
     case HitId::RecMaxBrightnessToggle: setMaxBrightnessWhenLockedEnabled(!sleepAndLock_.isMaxBrightnessWhenLocked()); break;
+    case HitId::RecAutoPruneToggle:     setAutoPruneOldestEnabled(!isAutoPruneOldestEnabled_); break;
     case HitId::SidebarPasswordSettings:showPasswordSettingsDialog(); break;
     case HitId::PlayerLockedBackCamBtn:
     case HitId::PlayerLockAndCamBtn:    setStageMode(false); break;
     case HitId::PlayerAudioMuteBtn:     togglePlayerMuteAction(); break;
+    case HitId::PlayerAutoNextBtn:      setAutoNextEnabled(!isAutoNextEnabled_); break;
     case HitId::PlayerChooseFolderBtn:  promptForSaveFolderInteractive(); break;
     case HitId::PlayerSaveAsBtn:        exportCurrentClipSaveAsAction(); break;
     case HitId::PlayerPrevBtn:          prevClipAction(); break;
@@ -2277,6 +2498,7 @@ void AppWindow::dispatchHitCommand(int hitId) {
 }
 
 void AppWindow::handleMenuCommand(WORD cmdId) {
+    cancelSettingHoverTooltip();
     if (cmdId >= IDM_CAM_DEVICE_BASE && cmdId < IDM_CAM_DEVICE_BASE + 100) {
         int idx = cmdId - IDM_CAM_DEVICE_BASE;
         if (idx >= 0 && idx < static_cast<int>(videoDevices_.size())) {
@@ -2315,6 +2537,7 @@ void AppWindow::handleMenuCommand(WORD cmdId) {
     case IDM_REC_TOGGLE_AUDIO:          setRecordAudioEnabled(!isAudioRecordingEnabled_); break;
     case IDM_REC_TOGGLE_WAKE_SOUND:     setWakeOnSoundEnabled(!isWakeOnSoundEnabled_); break;
     case IDM_REC_TOGGLE_MAX_BRIGHTNESS: setMaxBrightnessWhenLockedEnabled(!sleepAndLock_.isMaxBrightnessWhenLocked()); break;
+    case IDM_REC_TOGGLE_AUTO_PRUNE:     setAutoPruneOldestEnabled(!isAutoPruneOldestEnabled_); break;
     case IDM_REC_CHOOSE_SAVE_FOLDER:    promptForSaveFolderInteractive(); break;
     case IDM_REC_EXPORT_MP4:            exportCurrentClipSaveAsAction(); break;
     case IDM_PLAY_ALL:                  playAllAction(); break;
@@ -2323,6 +2546,7 @@ void AppWindow::handleMenuCommand(WORD cmdId) {
     case IDM_PLAY_SPEED_4X:             setPlaybackSpeedAction(4.0f); break;
     case IDM_PLAY_SPEED_12X:            setPlaybackSpeedAction(12.0f); break;
     case IDM_PLAY_MUTE_TOGGLE:          togglePlayerMuteAction(); break;
+    case IDM_PLAY_TOGGLE_AUTO_NEXT:     setAutoNextEnabled(!isAutoNextEnabled_); break;
     case IDM_PLAY_PREV_CLIP:            prevClipAction(); break;
     case IDM_PLAY_NEXT_CLIP:            nextClipAction(false); break;
     case IDM_PLAY_SAVE_AND_NEXT:        saveAndNextAction(); break;
@@ -2342,6 +2566,7 @@ void AppWindow::handleMenuCommand(WORD cmdId) {
 // -----------------------------------------------------------------------------
 
 void AppWindow::setStageMode(bool playerMode) {
+    cancelSettingHoverTooltip();
     isInPlayerMode_ = playerMode;
     if (!playerMode) {
         // Security invariant: Live Camera / Monitoring mode ALWAYS keeps Vault strictly LOCKED!
@@ -2472,7 +2697,7 @@ void AppWindow::toggleArmedAction() {
     // Security invariant: arming switches to Live Camera and locks the vault immediately!
     setStageMode(false);
     vault_.lock();
-    lowDiskSpaceWarning_ = !hasSufficientVaultDiskSpace();
+    lowDiskSpaceWarning_ = !ensureVaultDiskSpaceAvailable();
     capture_.motionDetector().resetWarmup(1.1);
     capture_.soundDetector().reset(1.1);
     capture_.soundDetector().setEnabled(isWakeOnSoundEnabled_ && isAudioRecordingEnabled_);
@@ -2550,6 +2775,54 @@ void AppWindow::setMaxBrightnessWhenLockedEnabled(bool enabled) {
     if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);
 }
 
+void AppWindow::setAutoPruneOldestEnabled(bool enabled) {
+    isAutoPruneOldestEnabled_ = enabled;
+    if (hMenuBar_) {
+        CheckMenuItem(
+            hMenuBar_,
+            IDM_REC_TOGGLE_AUTO_PRUNE,
+            MF_BYCOMMAND | (isAutoPruneOldestEnabled_ ? MF_CHECKED : MF_UNCHECKED)
+        );
+    }
+    savePreferences();
+    if (enabled && isArmed_) {
+        lowDiskSpaceWarning_ = !ensureVaultDiskSpaceAvailable();
+    }
+    updateTrayIcon();
+    if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void AppWindow::setAutoNextEnabled(bool enabled) {
+    isAutoNextEnabled_ = enabled;
+    if (!enabled) {
+        isPlayAllSequential_ = false;
+    }
+    if (hMenuBar_) {
+        CheckMenuItem(
+            hMenuBar_,
+            IDM_PLAY_TOGGLE_AUTO_NEXT,
+            MF_BYCOMMAND | (isAutoNextEnabled_ ? MF_CHECKED : MF_UNCHECKED)
+        );
+    }
+    savePreferences();
+    if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void AppWindow::fixMicAction() {
+    auto mh = capture_.micHealth();
+    if (mh == MicHealthKind::MutedByOS || mh == MicHealthKind::ZeroInputGain) {
+        if (capture_.attemptUnmuteAndRestoreMicGain(0.75f)) {
+            if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);
+            return;
+        }
+    }
+    if (mh == MicHealthKind::NoDevice) {
+        ShellExecuteW(hwnd_, L"open", L"ms-settings:privacy-microphone", nullptr, nullptr, SW_SHOWNORMAL);
+    } else {
+        ShellExecuteW(hwnd_, L"open", L"ms-settings:sound", nullptr, nullptr, SW_SHOWNORMAL);
+    }
+}
+
 void AppWindow::showCameraPopupMenu() {
     videoDevices_ = CaptureEngine::enumerateVideoDevices();
     HMENU m = CreatePopupMenu();
@@ -2589,11 +2862,34 @@ void AppWindow::openWindowsPrivacySettings() {
 }
 
 bool AppWindow::hasSufficientVaultDiskSpace(uint64_t minimumBytes) const {
-    ULARGE_INTEGER freeAvail{};
-    if (!GetDiskFreeSpaceExW(vault_.vaultDirectoryPath().c_str(), &freeAvail, nullptr, nullptr)) {
-        return true;
+    return vault_.availableDiskSpaceBytes() >= minimumBytes;
+}
+
+bool AppWindow::ensureVaultDiskSpaceAvailable() {
+    uint64_t avail = vault_.availableDiskSpaceBytes();
+    if (isAutoPruneOldestEnabled_ && avail < kAutoPruneTriggerBytes) {
+        std::vector<std::wstring> protectedPaths;
+        if (auto activeW = capture_.currentSegmentWriter()) {
+            protectedPaths.push_back(activeW->filePath());
+        }
+        std::wstring loadedPath = player_.loadedClipPath();
+        if (!loadedPath.empty()) {
+            protectedPaths.push_back(loadedPath);
+        }
+        auto pruned = vault_.pruneOldestClipsToFreeSpace(kAutoPruneTargetFreeBytes, protectedPaths);
+        if (pruned.deletedCount > 0) {
+            double freedMb = static_cast<double>(pruned.freedBytes) / 1048576.0;
+            wchar_t nbuf[160]{};
+            std::swprintf(nbuf, 160, L"Auto-freed %.1f MB (%d oldest clip%s deleted)",
+                          freedMb, pruned.deletedCount, pruned.deletedCount == 1 ? L"" : L"s");
+            lastAutoPruneNotice_ = nbuf;
+            if (vault_.isUnlocked()) {
+                refreshVaultUIState();
+            }
+        }
+        avail = vault_.availableDiskSpaceBytes();
     }
-    return freeAvail.QuadPart >= minimumBytes;
+    return avail >= kLowDiskHardStopBytes;
 }
 
 void AppWindow::handleMotionTriggeredOnMain() {
@@ -2625,7 +2921,7 @@ void AppWindow::handleTriggerOnMain(TriggerKind kind) {
         return;
     }
 
-    if (!hasSufficientVaultDiskSpace()) {
+    if (!ensureVaultDiskSpaceAvailable()) {
         lowDiskSpaceWarning_ = true;
         if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);
         return;
@@ -2693,6 +2989,9 @@ void AppWindow::stopCurrentRecordingClipSynchronously() {
 
 void AppWindow::playAllAction() {
     lastVaultInteractionSteady_ = std::chrono::steady_clock::now();
+    if (isRecordingClip_) {
+        stopCurrentRecordingClipSynchronously();
+    }
     isInPlayerMode_ = true;
 
     if (!ensureVaultUnlockedInteractive()) {
@@ -2708,7 +3007,7 @@ void AppWindow::playAllAction() {
         return;
     }
 
-    isPlayAllSequential_ = true;
+    isPlayAllSequential_ = isAutoNextEnabled_;
     int startIdx = (currentClipIndex_ >= 0 && currentClipIndex_ < static_cast<int>(unlockedClips_.size()))
         ? currentClipIndex_ : 0;
     loadAndPlayClip(startIdx, true);
@@ -2800,12 +3099,25 @@ void AppWindow::nextClipAction(bool fromAutoEnd) {
     lastVaultInteractionSteady_ = std::chrono::steady_clock::now();
     if (!vault_.isUnlocked()) return;
 
+    if (fromAutoEnd && !isAutoNextEnabled_) {
+        isPlayAllSequential_ = false;
+        player_.pause();
+        if (currentClipIndex_ + 1 < static_cast<int>(unlockedClips_.size())) {
+            nowPlayingMeta_ = L"Clip finished • Press Next to play clip " +
+                std::to_wstring(currentClipIndex_ + 2) + L" of " + std::to_wstring(unlockedClips_.size());
+        } else {
+            nowPlayingMeta_ = L"Finished playing all " + std::to_wstring(unlockedClips_.size()) + L" vault clips.";
+        }
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        return;
+    }
+
     if (currentClipIndex_ + 1 < static_cast<int>(unlockedClips_.size())) {
         loadAndPlayClip(currentClipIndex_ + 1, true);
     } else if (fromAutoEnd) {
         isPlayAllSequential_ = false;
         player_.pause();
-        nowPlayingMeta_ = L"Play All finished (" + std::to_wstring(unlockedClips_.size()) + L" clips).";
+        nowPlayingMeta_ = L"Finished playing all " + std::to_wstring(unlockedClips_.size()) + L" vault clips.";
         InvalidateRect(hwnd_, nullptr, FALSE);
     }
 }
@@ -2844,9 +3156,46 @@ bool AppWindow::promptForSaveFolderInteractive() {
     }
 
     chosenSaveFolder_ = picked;
+    savePreferences();
     nowPlayingMeta_ = L"Save & Next destination set to '" + std::filesystem::path(picked).filename().wstring() + L"'.";
     InvalidateRect(hwnd_, nullptr, FALSE);
     return true;
+}
+
+void AppWindow::finishVerifiedSaveAndRemoveFromVault(
+    const EncryptedClipSummary& summary,
+    const std::wstring& savedPath,
+    int resumeIndex
+) {
+    std::wstring savedName = std::filesystem::path(savedPath).filename().wstring();
+    std::wstring folderName = std::filesystem::path(savedPath).parent_path().filename().wstring();
+    std::wstring savedNote = L"Saved " + savedName + L" to '" + folderName + L"' & removed from vault";
+
+    unloadActivePlayerClip();
+    std::wstring deleteErr;
+    try {
+        vault_.secureDeleteClip(summary.filePath);
+    } catch (const std::exception& ex) {
+        deleteErr = utf8ToWideString(ex.what());
+    }
+    refreshVaultUIState();
+
+    std::wstring finalNote = deleteErr.empty()
+        ? savedNote
+        : (L"Saved " + savedName + L" to '" + folderName + L"' (vault removal failed: " + deleteErr + L")");
+
+    if (unlockedClips_.empty()) {
+        isPlayAllSequential_ = false;
+        nowPlayingTitle_ = L"Clip saved - Vault is now empty";
+        nowPlayingMeta_ = finalNote;
+    } else if (resumeIndex < static_cast<int>(unlockedClips_.size())) {
+        loadAndPlayClip(resumeIndex, true);
+        nowPlayingMeta_ = finalNote + L" • Playing next clip";
+    } else {
+        int lastIdx = static_cast<int>(unlockedClips_.size()) - 1;
+        loadAndPlayClip(lastIdx, false);
+        nowPlayingMeta_ = finalNote + L" • Reached final remaining clip";
+    }
 }
 
 void AppWindow::saveAndNextAction() {
@@ -2866,6 +3215,14 @@ void AppWindow::saveAndNextAction() {
         loadAndPlayClip(targetIdx, false);
     }
 
+    if (!chosenSaveFolder_.empty()) {
+        std::error_code dirEc;
+        if (!std::filesystem::is_directory(chosenSaveFolder_, dirEc) || vault_.isPathInsideVault(chosenSaveFolder_)) {
+            chosenSaveFolder_.clear();
+            savePreferences();
+        }
+    }
+
     if (chosenSaveFolder_.empty()) {
         bool wasPlaying = player_.isPlaying();
         if (wasPlaying) player_.pause();
@@ -2876,21 +3233,12 @@ void AppWindow::saveAndNextAction() {
     }
 
     try {
-        const auto& sum = unlockedClips_[targetIdx];
+        EncryptedClipSummary sum = unlockedClips_[targetIdx];
         std::wstring savedPath = vault_.exportClipToDirectory(sum.filePath, chosenSaveFolder_);
-        std::wstring savedName = std::filesystem::path(savedPath).filename().wstring();
-        std::wstring folderName = std::filesystem::path(chosenSaveFolder_).filename().wstring();
-
-        if (targetIdx + 1 < static_cast<int>(unlockedClips_.size())) {
-            loadAndPlayClip(targetIdx + 1, true);
-            nowPlayingMeta_ = L"Saved " + savedName + L" to '" + folderName + L"' • Playing next clip";
-        } else {
-            player_.pause();
-            isPlayAllSequential_ = false;
-            nowPlayingMeta_ = L"Saved " + savedName + L" to '" + folderName + L"' • Reached final clip";
-        }
+        finishVerifiedSaveAndRemoveFromVault(sum, savedPath, targetIdx);
     } catch (const std::exception& ex) {
-        MessageBoxW(hwnd_, utf8ToWideString(ex.what()).c_str(), L"Save & Next Failed", MB_OK | MB_ICONERROR);
+        std::wstring msg = L"Save & Next failed (vault copy kept safely intact): " + utf8ToWideString(ex.what());
+        MessageBoxW(hwnd_, msg.c_str(), L"Save & Next Failed", MB_OK | MB_ICONERROR);
     }
     InvalidateRect(hwnd_, nullptr, FALSE);
 }
@@ -2932,7 +3280,8 @@ void AppWindow::exportCurrentClipSaveAsAction() {
         return;
     }
 
-    const auto& sum = unlockedClips_[currentClipIndex_];
+    const int targetIdx = currentClipIndex_;
+    const EncryptedClipSummary sum = unlockedClips_[targetIdx];
     ComPtr<IFileSaveDialog> dlg;
     if (FAILED(CoCreateInstance(CLSID_FileSaveDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dlg)))) {
         return;
@@ -2943,7 +3292,7 @@ void AppWindow::exportCurrentClipSaveAsAction() {
     dlg->SetDefaultExtension(L"mp4");
     std::wstring defName = std::filesystem::path(sum.fileName).stem().wstring() + L".mp4";
     dlg->SetFileName(defName.c_str());
-    dlg->SetTitle(L"Save Decrypted MP4 Clip As...");
+    dlg->SetTitle(L"Save Decrypted MP4 Clip As (Removes Vault Copy After Verification)");
 
     if (FAILED(dlg->Show(hwnd_))) return;
 
@@ -2954,11 +3303,22 @@ void AppWindow::exportCurrentClipSaveAsAction() {
     std::wstring dest(rawDest);
     CoTaskMemFree(rawDest);
 
+    if (vault_.isPathInsideVault(dest)) {
+        MessageBoxW(
+            hwnd_,
+            L"Please choose a location outside the internal Encrypted Vault (for example Desktop, Videos, or Downloads).",
+            L"Choose Location Outside Vault",
+            MB_OK | MB_ICONWARNING
+        );
+        return;
+    }
+
     try {
         vault_.exportClipAsMP4(sum.filePath, dest);
-        nowPlayingMeta_ = L"Saved " + std::filesystem::path(dest).filename().wstring();
+        finishVerifiedSaveAndRemoveFromVault(sum, dest, targetIdx);
     } catch (const std::exception& ex) {
-        MessageBoxW(hwnd_, utf8ToWideString(ex.what()).c_str(), L"Export Failed", MB_OK | MB_ICONERROR);
+        std::wstring msg = L"Export failed (vault copy kept safely intact): " + utf8ToWideString(ex.what());
+        MessageBoxW(hwnd_, msg.c_str(), L"Export Failed", MB_OK | MB_ICONERROR);
     }
     InvalidateRect(hwnd_, nullptr, FALSE);
 }
@@ -2973,21 +3333,22 @@ void AppWindow::showPasswordSettingsDialog() {
 
 void AppWindow::showAboutDialog() {
     const wchar_t* text =
-        L"Max Watch (v1.4.0)\n\n"
+        L"Max Watch (v1.5.0)\n\n"
         L"A free, 100% offline, encrypted motion & sound security camera & video vault for Mac and Windows - gifted to the community by Max Freedom Pollard.\n\n"
         L"• Zero network access (zero network socket DLLs imported)\n"
+        L"• Live microphone health monitoring (detects OS mute, 0% input gain, and silent digital streams) with one-click Fix Mic recovery\n"
+        L"• Automatic verified removal from internal vault after Save & Next or Save As\n"
+        L"• Auto-Next toggle in Vault Player (ON by default; OFF stops at the end of each clip until Next is pressed)\n"
+        L"• Optional 'Delete Oldest When Full' disk-space management (OFF by default)\n"
+        L"• Minimal 1-second hover tooltips on all setting toggles\n"
         L"• Additive 'Also Wake on Sound?' (never replaces motion) + 5 pop-up sound-level checkpoints\n"
         L"• Default-ON Max Brightness When Locked (Win+L) to illuminate pitch-dark rooms at night\n"
         L"• 1.25-second RAM Pre-Roll Ring Buffer (zero disk writes) + adaptive night motion detection\n"
         L"• Vault stays strictly locked while arming & saving clips against room tampering\n"
-        L"• Unambiguous international computer-time stamp on every clip\n"
-        L"• One-click Audio ON / OFF switch for video-with-audio or silent video-only capture\n"
         L"• AES-256-GCM encrypted vault + password-locked Play All\n"
-        L"• 1-second power-cut-safe recording + clean exit save\n"
-        L"• Fast-drag timeline scrubber ball + 1x / 4x / 12x playback\n"
-        L"• One-click Save & Next (to any PC folder) + Delete & Next\n\n"
+        L"• 1-second power-cut-safe recording + fast-drag timeline scrubber + 1x / 4x / 12x playback\n\n"
         L"Stay safe, stay peaceful, and take good care of each other.";
-    MessageBoxW(hwnd_, text, L"About Max Watch (v1.4.0)", MB_OK | MB_ICONINFORMATION);
+    MessageBoxW(hwnd_, text, L"About Max Watch (v1.5.0)", MB_OK | MB_ICONINFORMATION);
 }
 
 void AppWindow::quitApplicationCleanly() {
@@ -3011,9 +3372,14 @@ void AppWindow::onPeriodicTimerTick() {
 
     // Reinforce 100% lock-screen night brightness & check vault free disk space every ~2.0s
     sleepAndLock_.periodicMaintenanceTick(nowMonoSec);
-    if (isArmed_ && std::chrono::duration<double>(now - lastMaintenanceTickSteady_).count() >= 2.0) {
+    if ((isArmed_ || isRecordingClip_) && std::chrono::duration<double>(now - lastMaintenanceTickSteady_).count() >= 2.0) {
         lastMaintenanceTickSteady_ = now;
-        lowDiskSpaceWarning_ = !hasSufficientVaultDiskSpace();
+        bool hasSpace = ensureVaultDiskSpaceAvailable();
+        lowDiskSpaceWarning_ = !hasSpace;
+        if (!hasSpace && isRecordingClip_) {
+            // Hard stop active clip cleanly before disk reaches 0 bytes!
+            stopCurrentRecordingClipSynchronously();
+        }
     }
 
     // Check recording deadline
@@ -3166,6 +3532,17 @@ LRESULT AppWindow::handleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
     case WM_MOUSEMOVE:
         onMouseMove(clientPixelsToDip(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)));
         return 0;
+    case WM_MOUSELEAVE:
+        mouseLeaveTrackingActive_ = false;
+        hoveredHitId_ = 0;
+        tooltipHoverHitId_ = 0;
+        tooltipDismissedByInteraction_ = false;
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        return 0;
+    case WM_KILLFOCUS:
+        cancelSettingHoverTooltip();
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        break;
     case WM_LBUTTONUP:
         onMouseUp(clientPixelsToDip(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)));
         return 0;
@@ -3199,11 +3576,7 @@ LRESULT AppWindow::handleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         return 0;
 
     case WM_APP_PLAYER_CLIP_ENDED:
-        if (isPlayAllSequential_) {
-            nextClipAction(true);
-        } else {
-            InvalidateRect(hwnd_, nullptr, FALSE);
-        }
+        nextClipAction(true);
         return 0;
 
     case WM_TRAYICON_CALLBACK:

@@ -6,7 +6,7 @@ export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT_DIR"
 
-VERSION="1.4.0"
+VERSION="1.5.0"
 TAG="v${VERSION}"
 REPO="MaxFreedomPollard/Max-Watch"
 DEV_DIR="$ROOT_DIR/build/DeveloperID"
@@ -29,7 +29,7 @@ if ! gh auth status >/dev/null 2>&1; then
   gh auth login -h github.com -p https -w
 fi
 
-echo "=== [Step 1/4] Building Universal (arm64 + x86_64) Max Watch ${VERSION} & Running 12-Stage Self-Test ==="
+echo "=== [Step 1/4] Building Universal (arm64 + x86_64) Max Watch ${VERSION} & Running 18-Stage Self-Test ==="
 chmod +x "$ROOT_DIR/scripts/build_universal.sh" "$ROOT_DIR/scripts/package_developer_id.sh"
 "$ROOT_DIR/scripts/build_universal.sh"
 
@@ -46,8 +46,8 @@ gh release upload "$TAG" \
   "$PKG_PATH" \
   --clobber
 
-DMG_SHA="$(awk '/Max-Watch-1\.4\.0\.dmg/ {print $1}' "$SUMS_PATH" | head -n 1)"
-PKG_SHA="$(awk '/Max-Watch-1\.4\.0\.pkg/ {print $1}' "$SUMS_PATH" | head -n 1)"
+DMG_SHA="$(awk -v v="$VERSION" '$0 ~ ("Max-Watch-" v "\\.dmg") {print $1}' "$SUMS_PATH" | head -n 1)"
+PKG_SHA="$(awk -v v="$VERSION" '$0 ~ ("Max-Watch-" v "\\.pkg") {print $1}' "$SUMS_PATH" | head -n 1)"
 
 echo "=== [Step 4/4] Updating SHA-256 Checksums & Publishing ${TAG} Live ==="
 NOTES_TMP="$(mktemp /tmp/mw_release_notes.XXXXXX)"
@@ -62,13 +62,13 @@ body = subprocess.check_output(
 
 if dmg_sha:
     body = body.replace(
-        "<pending-notarized-mac-upload>  Max-Watch-1.4.0.dmg",
-        f"{dmg_sha}  Max-Watch-1.4.0.dmg",
+        f"<pending-notarized-mac-upload>  Max-Watch-{tag.lstrip('v')}.dmg",
+        f"{dmg_sha}  Max-Watch-{tag.lstrip('v')}.dmg",
     )
 if pkg_sha:
     body = body.replace(
-        "<pending-notarized-mac-upload>  Max-Watch-1.4.0.pkg",
-        f"{pkg_sha}  Max-Watch-1.4.0.pkg",
+        f"<pending-notarized-mac-upload>  Max-Watch-{tag.lstrip('v')}.pkg",
+        f"{pkg_sha}  Max-Watch-{tag.lstrip('v')}.pkg",
     )
 
 with open(out_path, "w", encoding="utf-8") as f:

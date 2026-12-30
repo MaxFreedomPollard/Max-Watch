@@ -46,6 +46,7 @@ private:
         HeaderModeSwitch,
         HeaderVaultLock,
         RecOpenPrivacySettings,
+        RecFixMicBtn,
         RecCameraPopup,
         RecMicPopup,
         RecAudioOnSeg,
@@ -54,12 +55,14 @@ private:
         RecWakeOnSoundToggle,
         RecSoundSensitivitySlider,
         RecMaxBrightnessToggle,
+        RecAutoPruneToggle,
         SidebarUnlockBtn,
         SidebarPasswordSettings,
         SidebarClipRowBase, // + index
         PlayerLockedUnlockBtn = 1000,
         PlayerLockedBackCamBtn,
         PlayerAudioMuteBtn,
+        PlayerAutoNextBtn,
         PlayerChooseFolderBtn,
         PlayerSaveAsBtn,
         PlayerLockAndCamBtn,
@@ -149,6 +152,7 @@ private:
     void drawSensitivitySlider(ID2D1RenderTarget* rt, D2D1_RECT_F rect);
     void drawSoundSensitivitySlider(ID2D1RenderTarget* rt, D2D1_RECT_F rect);
     void drawSoundCheckpointPopup(ID2D1RenderTarget* rt, D2D1_RECT_F sliderRect, float stageLeft, float stageRight);
+    void drawDelayedSettingTooltip(ID2D1RenderTarget* rt, float widthDip, float heightDip);
     void drawScrubberTimeline(ID2D1RenderTarget* rt, D2D1_RECT_F rect);
     void drawAspectFitFrame(ID2D1RenderTarget* rt, D2D1_RECT_F bounds, const BgraFrame& frame, bool isPlayer);
     void drawTextLine(
@@ -179,12 +183,19 @@ private:
     void setRecordAudioEnabled(bool enabled);
     void setWakeOnSoundEnabled(bool enabled);
     void setMaxBrightnessWhenLockedEnabled(bool enabled);
+    void setAutoPruneOldestEnabled(bool enabled);
+    void setAutoNextEnabled(bool enabled);
+    void fixMicAction();
     void showCameraPopupMenu();
     void showMicPopupMenu();
     void openWindowsPrivacySettings();
     void handleMotionTriggeredOnMain();
     void handleTriggerOnMain(TriggerKind kind);
     bool hasSufficientVaultDiskSpace(uint64_t minimumBytes = 200ULL * 1024ULL * 1024ULL) const;
+    bool ensureVaultDiskSpaceAvailable();
+    void finishVerifiedSaveAndRemoveFromVault(const EncryptedClipSummary& summary, const std::wstring& savedPath, int resumeIndex);
+    std::wstring settingTooltipTextForHit(int hitId) const;
+    void cancelSettingHoverTooltip();
     void stopCurrentRecordingClipSynchronously();
     void onPeriodicTimerTick();
     void runSmokeTestStep();
@@ -240,16 +251,22 @@ private:
 
     bool isAudioRecordingEnabled_ = true;
     bool isWakeOnSoundEnabled_ = false; // Strictly additive to motion detection — NEVER replaces motion!
+    bool isAutoPruneOldestEnabled_ = false; // Default OFF!
+    bool isAutoNextEnabled_ = true;         // Default ON!
     bool needsCaptureRefreshAfterClip_ = false;
     bool isArmed_ = false;
     bool isRecordingClip_ = false;
     bool hasMotionTriggerInActiveClip_ = false;
     bool hasSoundTriggerInActiveClip_ = false;
     bool lowDiskSpaceWarning_ = false;
+    std::wstring lastAutoPruneNotice_;
     std::chrono::steady_clock::time_point recordingStartedSteady_{};
     std::chrono::steady_clock::time_point recordingDeadlineSteady_{};
     std::chrono::steady_clock::time_point lastMaintenanceTickSteady_{};
     static constexpr double kMinimumClipDurationSec = 60.0;
+    static constexpr uint64_t kLowDiskHardStopBytes = 200ULL * 1024ULL * 1024ULL;
+    static constexpr uint64_t kAutoPruneTriggerBytes = 500ULL * 1024ULL * 1024ULL;
+    static constexpr uint64_t kAutoPruneTargetFreeBytes = 1024ULL * 1024ULL * 1024ULL;
 
     // Player & Sidebar State
     bool isInPlayerMode_ = false;
@@ -262,10 +279,14 @@ private:
     std::wstring nowPlayingMeta_ = L"Decrypted on-the-fly in RAM • Zero temporary files written to disk";
     std::chrono::steady_clock::time_point lastVaultInteractionSteady_;
 
-    // Interactive Mouse / Slider / Scrubber / Scroll State
+    // Interactive Mouse / Slider / Scrubber / Scroll / 1s Delayed Hover Tooltip State
     std::vector<HitZone> hitZones_;
     int hoveredHitId_ = 0;
     int pressedHitId_ = 0;
+    bool mouseLeaveTrackingActive_ = false;
+    int tooltipHoverHitId_ = 0;
+    std::chrono::steady_clock::time_point tooltipHoverStartSteady_{};
+    bool tooltipDismissedByInteraction_ = false;
     bool draggingSensitivity_ = false;
     bool draggingSoundSensitivity_ = false;
     bool draggingScrubber_ = false;

@@ -963,7 +963,10 @@ final class VaultManager {
                 continue
             }
 
-            // Quickly count chunk frames without decrypting
+            // For cleanly finalized clips with valid header duration (> 0.1s), validate init + first media
+            // segment in O(1) time instead of scanning every 1-second chunk on the UI thread.
+            // Unfinalized (power-cut) clips still scan all valid chunks to compute exact recovered duration.
+            let canUseFastScan = header.cleanlyFinalized && header.durationMs > 100
             var cursor = UInt64(ClipFileHeader.byteSize)
             var chunkCount = 0
             var mediaFragments = 0
@@ -982,6 +985,9 @@ final class VaultManager {
                 chunkCount += 1
                 if kind == .mediaFragment { mediaFragments += 1 }
                 cursor += 5 + UInt64(cLen)
+                if canUseFastScan && chunkCount >= 2 && mediaFragments >= 1 {
+                    break
+                }
             }
             Darwin.close(fd)
 
@@ -1030,7 +1036,115 @@ final class VaultManager {
         try FileManager.default.removeItem(at: url)
     }
 
+    func isURLInsideVault(_ candidateURL: URL) -> Bool {
+        let stdCand = candidateURL.standardizedFileURL.resolvingSymlinksInPath().path
+        let stdVault = vaultDirectoryURL.standardizedFileURL.resolvingSymlinksInPath().path
+        if stdCand == stdVault { return true }
+        let prefix = stdVault.hasSuffix("/") ? stdVault : (stdVault + "/")
+        return stdCand.hasPrefix(prefix)
+    }
+
+    func availableDiskSpaceBytes() -> Int64? {
+        let keys: Set<URLResourceKey> = [.volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey]
+        if let vals = try? vaultDirectoryURL.resourceValues(forKeys: keys) {
+            if let important = vals.volumeAvailableCapacityForImportantUsage, important > 0 {
+                return important
+            }
+            if let avail = vals.volumeAvailableCapacity {
+                return Int64(avail)
+            }
+        }
+        return nil
+    }
+
+    /// Works even while the Vault is LOCKED (reads only the unencrypted 128-byte MWV1 header timestamp).
+    /// Securely deletes the oldest `.mwvault` clips (never touching any URL in `excludingURLs`)
+    /// until free volume space reaches `targetFreeBytes` (or `minBytesToFree` when explicitly testing).
+    @discardableResult
+    func pruneOldestClipsToFreeSpace(
+        targetFreeBytes: Int64,
+        excludingURLs: [URL] = [],
+        minBytesToFree: Int64 = 0,
+        maxDeletesPerPass: Int = 64
+    ) -> (deletedCount: Int, freedBytes: Int64) {
+        guard let urls = try? FileManager.default.contentsOfDirectory(
+            at: clipsDirectoryURL,
+            includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey, .creationDateKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return (0, 0)
+        }
+
+        let excludedPaths = Set(excludingURLs.map { $0.standardizedFileURL.path })
+
+        struct PruneCandidate {
+            let url: URL
+            let sortTimestampMs: Int64
+            let fileSizeBytes: Int64
+        }
+
+        var candidates: [PruneCandidate] = []
+        for url in urls where url.pathExtension.lowercased() == "mwvault" {
+            let stdPath = url.standardizedFileURL.path
+            if excludedPaths.contains(stdPath) { continue }
+
+            var sortMs: Int64 = Int64.max
+            var sizeBytes: Int64 = 0
+            if let rv = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey, .creationDateKey]) {
+                sizeBytes = Int64(rv.fileSize ?? 0)
+                if let dt = rv.creationDate ?? rv.contentModificationDate {
+                    sortMs = Int64((dt.timeIntervalSince1970 * 1000.0).rounded())
+                }
+            }
+
+            let fd = url.path.withCString { Darwin.open($0, O_RDONLY | O_CLOEXEC) }
+            if fd >= 0 {
+                var st = stat()
+                if Darwin.fstat(fd, &st) == 0 {
+                    sizeBytes = Int64(max(0, st.st_size))
+                }
+                if sizeBytes >= Int64(ClipFileHeader.byteSize),
+                   let hdrData = try? VaultClipReader.preadExact(fd: fd, offset: 0, length: ClipFileHeader.byteSize),
+                   let hdr = try? ClipFileHeader.parse(from: hdrData) {
+                    sortMs = hdr.createdUnixMs
+                }
+                Darwin.close(fd)
+            }
+
+            candidates.append(PruneCandidate(url: url, sortTimestampMs: sortMs, fileSizeBytes: sizeBytes))
+        }
+
+        candidates.sort {
+            if $0.sortTimestampMs != $1.sortTimestampMs {
+                return $0.sortTimestampMs < $1.sortTimestampMs
+            }
+            return $0.url.lastPathComponent < $1.url.lastPathComponent
+        }
+
+        var deleted = 0
+        var freed: Int64 = 0
+        for cand in candidates {
+            if deleted >= maxDeletesPerPass { break }
+            let diskTargetMet = targetFreeBytes <= 0 || ((availableDiskSpaceBytes() ?? Int64.max) >= targetFreeBytes)
+            let bytesTargetMet = minBytesToFree <= 0 || freed >= minBytesToFree
+            if diskTargetMet && bytesTargetMet {
+                break
+            }
+            do {
+                try secureDeleteClip(url: cand.url)
+                deleted += 1
+                freed += cand.fileSizeBytes
+            } catch {
+                continue
+            }
+        }
+        return (deleted, freed)
+    }
+
     func exportClipToDirectory(clipURL: URL, directoryURL: URL) throws -> URL {
+        guard !isURLInsideVault(directoryURL) else {
+            throw VaultError.ioFailure("Please choose a folder outside the internal Encrypted Vault.")
+        }
         let baseName = clipURL.deletingPathExtension().lastPathComponent
         var candidate = directoryURL.appendingPathComponent("\(baseName).mp4", isDirectory: false)
         var suffix = 2
@@ -1042,8 +1156,17 @@ final class VaultManager {
         return candidate
     }
 
-    func exportClipAsMP4(clipURL: URL, destinationURL: URL) throws {
+    @discardableResult
+    func exportClipAsMP4(clipURL: URL, destinationURL: URL) throws -> Int64 {
+        guard !isURLInsideVault(destinationURL) else {
+            throw VaultError.ioFailure("Cannot export an unencrypted MP4 inside the internal Encrypted Vault.")
+        }
         let reader = try openClipReader(url: clipURL)
+        let expectedBytes = reader.totalPlaintextLength
+        guard expectedBytes > 0 else {
+            throw VaultError.ioFailure("Clip contains no playable media bytes to export.")
+        }
+
         if FileManager.default.fileExists(atPath: destinationURL.path) {
             try FileManager.default.removeItem(at: destinationURL)
         }
@@ -1051,13 +1174,21 @@ final class VaultManager {
             Darwin.open($0, O_CREAT | O_TRUNC | O_WRONLY | O_CLOEXEC, S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH)
         }
         guard outFD >= 0 else {
-            throw VaultError.ioFailure("Cannot create export file.")
+            let code = errno
+            throw VaultError.ioFailure("Cannot create export file (\(String(cString: strerror(code)))).")
         }
-        defer { Darwin.close(outFD) }
+
+        var exportCompleted = false
+        defer {
+            Darwin.close(outFD)
+            if !exportCompleted {
+                try? FileManager.default.removeItem(at: destinationURL)
+            }
+        }
 
         var offset: Int64 = 0
         let step = 1_048_576
-        while offset < reader.totalPlaintextLength {
+        while offset < expectedBytes {
             var chunk = try reader.readPlaintextRange(offset: offset, length: step)
             defer { VaultCryptoPrimitives.secureZero(&chunk) }
             if chunk.isEmpty { break }
@@ -1068,14 +1199,29 @@ final class VaultManager {
                     let n = Darwin.write(outFD, base.advanced(by: written), chunk.count - written)
                     if n < 0 {
                         if errno == EINTR { continue }
-                        throw VaultError.ioFailure("Export write failed")
+                        let code = errno
+                        throw VaultError.ioFailure("Export write failed (\(String(cString: strerror(code)))).")
                     }
                     written += n
                 }
             }
             offset += Int64(chunk.count)
         }
-        _ = Darwin.fsync(outFD)
+
+        guard offset == expectedBytes else {
+            throw VaultError.ioFailure("Exported MP4 size mismatch (\(offset) of \(expectedBytes) bytes).")
+        }
+        if Darwin.fsync(outFD) != 0 {
+            let code = errno
+            throw VaultError.ioFailure("Export disk sync failed (\(String(cString: strerror(code)))).")
+        }
+
+        var st = stat()
+        guard Darwin.fstat(outFD, &st) == 0, Int64(st.st_size) == expectedBytes else {
+            throw VaultError.ioFailure("Exported MP4 failed post-write size verification.")
+        }
+        exportCompleted = true
+        return expectedBytes
     }
 
     private func copyUnlockedPrivateKey() throws -> Curve25519.KeyAgreement.PrivateKey {

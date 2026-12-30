@@ -7,7 +7,7 @@ ACTOOL_DIR="$BUILD_DIR/actool"
 BIN_DIR="$BUILD_DIR/bin"
 MAS_DIR="$BUILD_DIR/MacAppStore"
 MAS_APP="$MAS_DIR/Max Watch.app"
-MAS_PKG="$MAS_DIR/Max-Watch-1.4.0-MAS.pkg"
+MAS_PKG="$MAS_DIR/Max-Watch-1.5.0-MAS.pkg"
 PROFILE_PATH="/Users/max/.appstoreconnect/profiles/app_c60_maxwatch_Mac_App_Store.provisionprofile"
 MAS_KEYCHAIN="/Users/max/.appstoreconnect/certificates/mas_signing.keychain-db"
 MAS_PW_FILE="/Users/max/.appstoreconnect/certificates/p12_password.txt"
@@ -48,6 +48,8 @@ SOURCES=(
   "$ROOT_DIR/Sources/VaultResourceLoader.swift"
   "$ROOT_DIR/Sources/ScrubberTimelineView.swift"
   "$ROOT_DIR/Sources/SoundDetection.swift"
+  "$ROOT_DIR/Sources/AudioHealthMonitor.swift"
+  "$ROOT_DIR/Sources/DelayedHoverTooltip.swift"
   "$ROOT_DIR/Sources/SleepAndLockManager.swift"
   "$ROOT_DIR/Sources/SelfTest.swift"
   "$ROOT_DIR/Sources/AppController.swift"
@@ -57,6 +59,7 @@ FRAMEWORKS=(
   -framework AppKit
   -framework AVFoundation
   -framework AVKit
+  -framework CoreAudio
   -framework CoreGraphics
   -framework CoreMedia
   -framework CoreText
@@ -121,7 +124,7 @@ codesign --force --timestamp \
 codesign --verify --deep --strict --verbose=2 "$MAS_APP"
 codesign -d --entitlements :- "$MAS_APP"
 
-echo "=== [5/5] Running 13-Stage Self-Test on MAS Binary & Building Signed PKG ==="
+echo "=== [5/5] Running 18-Stage Self-Test on MAS Binary & Building Signed PKG ==="
 "$MAS_DIR/MaxWatch-mas" --selftest "$BUILD_DIR/selftest_mas_tmp"
 rm -rf "$BUILD_DIR/selftest_mas_tmp"
 

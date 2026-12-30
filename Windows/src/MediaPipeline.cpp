@@ -22,6 +22,7 @@
 #include <strmif.h>
 #include <mmdeviceapi.h>
 #include <audioclient.h>
+#include <endpointvolume.h>
 #include <initguid.h>
 #include <codecapi.h>
 #include <functiondiscoverykeys_devpkey.h>
@@ -47,6 +48,11 @@ namespace {
 double monotonicNowSeconds() {
     auto now = std::chrono::steady_clock::now().time_since_epoch();
     return std::chrono::duration<double>(now).count();
+}
+
+int64_t monotonicNow100ns() {
+    auto now = std::chrono::steady_clock::now().time_since_epoch();
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(now).count() / 100LL;
 }
 
 #ifdef _WIN32
@@ -1049,6 +1055,7 @@ void VaultSegmentWriter::workerLoop() {
     std::vector<int16_t> pcmAccum;
     pcmAccum.reserve(4096);
     int64_t totalFedAudioFrames48k = 0;
+    double lastRealAudioMonoSec = -1.0;
 
     auto feedAacBlock1024 = [&](const int16_t* mono1024) {
         if (!aacMft) return;
@@ -1229,13 +1236,16 @@ void VaultSegmentWriter::workerLoop() {
                 }
             }
 
-            // Audio gap watchdog: if audio stalls > 0.35s behind video, feed silent 48kHz PCM!
+            // Audio gap watchdog: if real audio stalls > 0.45s behind video, feed silent 48kHz PCM
+            // so 1s fMP4 segments continue flushing without starving resumed real audio!
             if (effectiveAudio) {
                 double videoSec = static_cast<double>(rel100ns) / 10000000.0;
                 double audioSec = static_cast<double>(totalFedAudioFrames48k + static_cast<int64_t>(pcmAccum.size())) / 48000.0;
                 double gap = videoSec - audioSec;
-                if (gap > 0.35) {
-                    size_t silentCount = static_cast<size_t>(std::min(0.25, gap - 0.10) * 48000.0);
+                double nowMono = monotonicNowSeconds();
+                bool audioStalled = (lastRealAudioMonoSec < 0.0) || ((nowMono - lastRealAudioMonoSec) > 0.45);
+                if (gap > 0.45 && audioStalled) {
+                    size_t silentCount = static_cast<size_t>(std::min(0.25, gap - 0.15) * 48000.0);
                     if (silentCount >= 1024) {
                         std::vector<int16_t> silence(silentCount, 0);
                         pumpPcmSamples(silence.data(), silence.size());
@@ -1243,8 +1253,13 @@ void VaultSegmentWriter::workerLoop() {
                 }
             }
         } else if (hasA && sessionStarted && effectiveAudio) {
-            if (aItem.pts100ns >= firstVideoPts100ns) {
+            // Only trim pre-roll audio that is slightly before firstVideoPts100ns in the same clock domain.
+            // If audio uses a skewed/different clock epoch (>5s delta), accept it directly instead of dropping audio forever!
+            int64_t delta100ns = aItem.pts100ns - firstVideoPts100ns;
+            bool isStalePreRollInSameClock = (delta100ns < -250000LL) && (delta100ns > -50000000LL);
+            if (!isStalePreRollInSameClock) {
                 pumpPcmSamples(aItem.pcm.data(), aItem.pcm.size());
+                lastRealAudioMonoSec = monotonicNowSeconds();
             }
         } else if (shouldStop) {
             break;
@@ -1391,10 +1406,12 @@ void CaptureEngine::startCapture(
     videoThread_ = std::thread(&CaptureEngine::videoCaptureLoop, this, preferredVideoId, false);
 
     if (recordAudioEnabled) {
+        micHealth_.store(MicHealthKind::Healthy);
         audioRunning_.store(true);
         audioThread_ = std::thread(&CaptureEngine::audioCaptureLoop, this, preferredAudioId);
     } else {
         micActive_.store(false);
+        micHealth_.store(MicHealthKind::Disabled);
         latestAudioDb_.store(-60.0f);
     }
 }
@@ -1464,6 +1481,7 @@ void CaptureEngine::applyLockKeyAcousticGrace(double graceSeconds) {
 void CaptureEngine::setSampleAudioEnabled(bool enabled) {
     sampleAudioEnabled_.store(enabled);
     if (!enabled) {
+        micHealth_.store(MicHealthKind::Disabled);
         std::lock_guard<std::mutex> lock(writerMutex_);
         for (auto& item : preRollAudio_) {
             secureZeroPcm(item.pcm);
@@ -1471,6 +1489,53 @@ void CaptureEngine::setSampleAudioEnabled(bool enabled) {
         preRollAudio_.clear();
         preRollAudioSamples_ = 0;
     }
+}
+
+bool CaptureEngine::attemptUnmuteAndRestoreMicGain(float targetGain) {
+    ScopedComThread comScope;
+    ComPtr<IMMDeviceEnumerator> enumerator;
+    if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&enumerator)))) {
+        return false;
+    }
+
+    std::wstring devId;
+    {
+        std::lock_guard<std::mutex> lock(summaryMutex_);
+        devId = activeAudioDeviceId_;
+    }
+
+    ComPtr<IMMDevice> device;
+    if (!devId.empty()) {
+        enumerator->GetDevice(devId.c_str(), &device);
+    }
+    if (!device) {
+        if (FAILED(enumerator->GetDefaultAudioEndpoint(eCapture, eCommunications, &device))) {
+            enumerator->GetDefaultAudioEndpoint(eCapture, eConsole, &device);
+        }
+    }
+    if (!device) return false;
+
+    ComPtr<IAudioEndpointVolume> epVol;
+    if (FAILED(device->Activate(__uuidof(IAudioEndpointVolume), CLSCTX_ALL, nullptr, reinterpret_cast<void**>(epVol.GetAddressOf()))) || !epVol) {
+        return false;
+    }
+
+    epVol->SetMute(FALSE, nullptr);
+    float curVol = 0.0f;
+    if (SUCCEEDED(epVol->GetMasterVolumeLevelScalar(&curVol)) && curVol < 0.05f) {
+        float clamped = std::clamp(targetGain, 0.20f, 1.0f);
+        epVol->SetMasterVolumeLevelScalar(clamped, nullptr);
+    }
+
+    BOOL mutedAfter = TRUE;
+    float volAfter = 0.0f;
+    epVol->GetMute(&mutedAfter);
+    epVol->GetMasterVolumeLevelScalar(&volAfter);
+    bool ok = (!mutedAfter && volAfter >= 0.05f);
+    if (ok) {
+        micHealth_.store(MicHealthKind::Healthy);
+    }
+    return ok;
 }
 
 void CaptureEngine::attachActiveSegmentWriter(std::shared_ptr<VaultSegmentWriter> writer) {
@@ -1912,7 +1977,10 @@ void CaptureEngine::videoCaptureLoop(std::wstring videoDeviceId, bool syntheticM
         }
 
         if (yPlane && uvPlane) {
-            routeCapturedVideoFrame(yPlane, yStride, uvPlane, uvStride, w, h, llTimestamp);
+            // Stamp video frames onto the unified monotonic steady clock so video and WASAPI audio share
+            // the exact same clock domain regardless of webcam driver timestamp epoch!
+            int64_t unifiedPts100ns = monotonicNow100ns();
+            routeCapturedVideoFrame(yPlane, yStride, uvPlane, uvStride, w, h, unifiedPts100ns);
 
             frameCounter++;
             if (frameCounter % 3 == 0) {
@@ -1944,117 +2012,179 @@ void CaptureEngine::videoCaptureLoop(std::wstring videoDeviceId, bool syntheticM
 void CaptureEngine::audioCaptureLoop(std::wstring audioDeviceId) {
     ScopedComThread comScope;
 
-    ComPtr<IMMDeviceEnumerator> enumerator;
-    if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&enumerator)))) {
-        micActive_.store(false);
-        return;
-    }
-
-    ComPtr<IMMDevice> device;
-    if (!audioDeviceId.empty()) {
-        enumerator->GetDevice(audioDeviceId.c_str(), &device);
-    }
-    if (!device) {
-        if (FAILED(enumerator->GetDefaultAudioEndpoint(eCapture, eCommunications, &device))) {
-            enumerator->GetDefaultAudioEndpoint(eCapture, eConsole, &device);
-        }
-    }
-    if (!device) {
-        micActive_.store(false);
-        return;
-    }
-
-    ComPtr<IAudioClient> audioClient;
-    if (FAILED(device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, reinterpret_cast<void**>(audioClient.GetAddressOf()))) || !audioClient) {
-        micActive_.store(false);
-        return;
-    }
-
-    // Request normalized 48 kHz 16-bit Signed Mono PCM via Windows Audio Engine resampler!
-    WAVEFORMATEX wfx{};
-    wfx.wFormatTag = WAVE_FORMAT_PCM;
-    wfx.nChannels = 1;
-    wfx.nSamplesPerSec = 48000;
-    wfx.wBitsPerSample = 16;
-    wfx.nBlockAlign = 2;
-    wfx.nAvgBytesPerSec = 96000;
-    wfx.cbSize = 0;
-
-    DWORD flags = AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
-    if (FAILED(audioClient->Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 500000, 0, &wfx, nullptr))) {
-        micActive_.store(false);
-        return;
-    }
-
-    ComPtr<IAudioCaptureClient> captureClient;
-    if (FAILED(audioClient->GetService(IID_PPV_ARGS(&captureClient))) || !captureClient) {
-        micActive_.store(false);
-        return;
-    }
-
-    if (FAILED(audioClient->Start())) {
-        micActive_.store(false);
-        return;
-    }
-    micActive_.store(true);
-
-    LARGE_INTEGER qpcFreq{};
-    QueryPerformanceFrequency(&qpcFreq);
-
     while (audioRunning_.load() && running_.load()) {
-        UINT32 packetFrames = 0;
-        if (FAILED(captureClient->GetNextPacketSize(&packetFrames))) break;
-        if (packetFrames == 0) {
-            Sleep(8);
+        ComPtr<IMMDeviceEnumerator> enumerator;
+        if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&enumerator)))) {
+            micActive_.store(false);
+            micHealth_.store(MicHealthKind::NoDevice);
+            Sleep(600);
             continue;
         }
 
-        while (packetFrames > 0 && audioRunning_.load()) {
-            BYTE* data = nullptr;
-            UINT32 numFrames = 0;
-            DWORD pktFlags = 0;
-            UINT64 qpcPos100ns = 0;
-            if (FAILED(captureClient->GetBuffer(&data, &numFrames, &pktFlags, nullptr, &qpcPos100ns))) {
+        ComPtr<IMMDevice> device;
+        if (!audioDeviceId.empty()) {
+            enumerator->GetDevice(audioDeviceId.c_str(), &device);
+        }
+        if (!device) {
+            if (FAILED(enumerator->GetDefaultAudioEndpoint(eCapture, eCommunications, &device))) {
+                enumerator->GetDefaultAudioEndpoint(eCapture, eConsole, &device);
+            }
+        }
+        if (!device) {
+            micActive_.store(false);
+            micHealth_.store(sampleAudioEnabled_.load() ? MicHealthKind::NoDevice : MicHealthKind::Disabled);
+            Sleep(800);
+            continue;
+        }
+
+        LPWSTR resolvedId = nullptr;
+        if (SUCCEEDED(device->GetId(&resolvedId)) && resolvedId) {
+            std::lock_guard<std::mutex> lock(summaryMutex_);
+            activeAudioDeviceId_ = resolvedId;
+            CoTaskMemFree(resolvedId);
+        }
+
+        ComPtr<IAudioEndpointVolume> endpointVol;
+        device->Activate(__uuidof(IAudioEndpointVolume), CLSCTX_ALL, nullptr, reinterpret_cast<void**>(endpointVol.GetAddressOf()));
+
+        ComPtr<IAudioClient> audioClient;
+        if (FAILED(device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, reinterpret_cast<void**>(audioClient.GetAddressOf()))) || !audioClient) {
+            micActive_.store(false);
+            Sleep(600);
+            continue;
+        }
+
+        // Request normalized 48 kHz 16-bit Signed Mono PCM via Windows Audio Engine resampler!
+        WAVEFORMATEX wfx{};
+        wfx.wFormatTag = WAVE_FORMAT_PCM;
+        wfx.nChannels = 1;
+        wfx.nSamplesPerSec = 48000;
+        wfx.wBitsPerSample = 16;
+        wfx.nBlockAlign = 2;
+        wfx.nAvgBytesPerSec = 96000;
+        wfx.cbSize = 0;
+
+        DWORD flags = AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
+        if (FAILED(audioClient->Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 500000, 0, &wfx, nullptr))) {
+            micActive_.store(false);
+            Sleep(600);
+            continue;
+        }
+
+        ComPtr<IAudioCaptureClient> captureClient;
+        if (FAILED(audioClient->GetService(IID_PPV_ARGS(&captureClient))) || !captureClient) {
+            micActive_.store(false);
+            Sleep(600);
+            continue;
+        }
+
+        if (FAILED(audioClient->Start())) {
+            micActive_.store(false);
+            Sleep(600);
+            continue;
+        }
+        micActive_.store(true);
+
+        DigitalSilenceDetector silenceDet(2.5);
+        double lastVolPollSec = 0.0;
+        bool osMuted = false;
+        bool osZeroGain = false;
+
+        auto refreshEndpointHealth = [&](double nowSec) {
+            if (!sampleAudioEnabled_.load()) {
+                micHealth_.store(MicHealthKind::Disabled);
+                return;
+            }
+            if (endpointVol && (nowSec - lastVolPollSec >= 0.5 || lastVolPollSec == 0.0)) {
+                lastVolPollSec = nowSec;
+                BOOL m = FALSE;
+                float vol = 1.0f;
+                osMuted = (SUCCEEDED(endpointVol->GetMute(&m)) && m != FALSE);
+                osZeroGain = (SUCCEEDED(endpointVol->GetMasterVolumeLevelScalar(&vol)) && vol < 0.01f);
+            }
+            if (osMuted) {
+                micHealth_.store(MicHealthKind::MutedByOS);
+            } else if (osZeroGain) {
+                micHealth_.store(MicHealthKind::ZeroInputGain);
+            } else if (silenceDet.isFlatlineSilent(48000)) {
+                micHealth_.store(MicHealthKind::DigitalSilenceFlatline);
+            } else {
+                micHealth_.store(MicHealthKind::Healthy);
+            }
+        };
+
+        refreshEndpointHealth(monotonicNowSeconds());
+
+        bool deviceLost = false;
+        while (audioRunning_.load() && running_.load()) {
+            UINT32 packetFrames = 0;
+            HRESULT hrNext = captureClient->GetNextPacketSize(&packetFrames);
+            if (FAILED(hrNext)) {
+                deviceLost = true;
                 break;
             }
+            double nowSec = monotonicNowSeconds();
+            refreshEndpointHealth(nowSec);
 
-            std::vector<int16_t> samples(numFrames, 0);
-            if (!(pktFlags & AUDCLNT_BUFFERFLAGS_SILENT) && data && numFrames > 0) {
-                std::memcpy(samples.data(), data, numFrames * sizeof(int16_t));
-            }
-            captureClient->ReleaseBuffer(numFrames);
-
-            if (sampleAudioEnabled_.load() && !samples.empty()) {
-                int64_t pts = static_cast<int64_t>(qpcPos100ns);
-                if (pts <= 0) {
-                    LARGE_INTEGER nowQpc{};
-                    QueryPerformanceCounter(&nowQpc);
-                    pts = (nowQpc.QuadPart * 10000000LL) / qpcFreq.QuadPart;
-                }
-                routeCapturedAudioChunk(samples.data(), samples.size(), pts);
-
-                auto soundEv = soundDetector_.analyzePCM16Mono(
-                    samples.data(),
-                    samples.size(),
-                    48000,
-                    monotonicNowSeconds()
-                );
-                latestAudioDb_.store(std::clamp(soundEv.filteredDB, -60.0f, 0.0f));
-                if (soundEv.triggered && onSoundTriggered) {
-                    onSoundTriggered();
-                }
-                secureZeroPcm(samples);
-            } else {
-                latestAudioDb_.store(-60.0f);
-                secureZeroPcm(samples);
+            if (packetFrames == 0) {
+                Sleep(8);
+                continue;
             }
 
-            if (FAILED(captureClient->GetNextPacketSize(&packetFrames))) break;
+            while (packetFrames > 0 && audioRunning_.load()) {
+                BYTE* data = nullptr;
+                UINT32 numFrames = 0;
+                DWORD pktFlags = 0;
+                UINT64 qpcPos100ns = 0;
+                HRESULT hrBuf = captureClient->GetBuffer(&data, &numFrames, &pktFlags, nullptr, &qpcPos100ns);
+                if (FAILED(hrBuf)) {
+                    deviceLost = true;
+                    break;
+                }
+
+                std::vector<int16_t> samples(numFrames, 0);
+                if (!(pktFlags & AUDCLNT_BUFFERFLAGS_SILENT) && data && numFrames > 0) {
+                    std::memcpy(samples.data(), data, numFrames * sizeof(int16_t));
+                }
+                captureClient->ReleaseBuffer(numFrames);
+
+                if (sampleAudioEnabled_.load() && !samples.empty()) {
+                    // Use the unified monotonic steady clock matching videoCaptureLoop!
+                    int64_t unifiedPts100ns = monotonicNow100ns();
+                    routeCapturedAudioChunk(samples.data(), samples.size(), unifiedPts100ns);
+
+                    silenceDet.observePCM16(samples.data(), samples.size(), 48000);
+                    auto soundEv = soundDetector_.analyzePCM16Mono(
+                        samples.data(),
+                        samples.size(),
+                        48000,
+                        monotonicNowSeconds()
+                    );
+                    latestAudioDb_.store(std::clamp(soundEv.filteredDB, -60.0f, 0.0f));
+                    if (soundEv.triggered && onSoundTriggered) {
+                        onSoundTriggered();
+                    }
+                    secureZeroPcm(samples);
+                } else {
+                    latestAudioDb_.store(-60.0f);
+                    secureZeroPcm(samples);
+                }
+
+                if (FAILED(captureClient->GetNextPacketSize(&packetFrames))) {
+                    deviceLost = true;
+                    break;
+                }
+            }
+            if (deviceLost) break;
+        }
+
+        audioClient->Stop();
+        micActive_.store(false);
+        if (deviceLost && audioRunning_.load() && running_.load()) {
+            // Brief backoff before re-opening microphone after hot-plug, Bluetooth switch, or sleep/wake
+            Sleep(500);
         }
     }
-
-    audioClient->Stop();
-    micActive_.store(false);
 }
 
 // MARK: - VaultPlayerEngine (Zero-Disk-Plaintext RAM Player + 1x/4x/12x + Fast Ball Scrubbing)
@@ -2111,6 +2241,10 @@ bool VaultPlayerEngine::loadClip(std::shared_ptr<VaultClipReader> reader, std::s
     pendingScrubSec_.store(0.0); // Decode initial frame at t = 0.0 immediately!
     workerStop_.store(false);
     clipLoaded_.store(true);
+    {
+        std::lock_guard<std::mutex> fLock(frameMutex_);
+        loadedClipPath_ = reader->filePath();
+    }
 
     playerThread_ = std::thread(&VaultPlayerEngine::playerWorkerLoop, this, std::move(reader));
 
@@ -2139,7 +2273,13 @@ void VaultPlayerEngine::unloadClip() {
         std::lock_guard<std::mutex> fLock(frameMutex_);
         crypto::secureZeroVec(currentFrame_.pixels);
         currentFrame_ = BgraFrame{};
+        loadedClipPath_.clear();
     }
+}
+
+std::wstring VaultPlayerEngine::loadedClipPath() const {
+    std::lock_guard<std::mutex> fLock(frameMutex_);
+    return loadedClipPath_;
 }
 
 void VaultPlayerEngine::play(float speedRate) {

@@ -35,6 +35,8 @@ SOURCES=(
   "$ROOT_DIR/Sources/VaultResourceLoader.swift"
   "$ROOT_DIR/Sources/ScrubberTimelineView.swift"
   "$ROOT_DIR/Sources/SoundDetection.swift"
+  "$ROOT_DIR/Sources/AudioHealthMonitor.swift"
+  "$ROOT_DIR/Sources/DelayedHoverTooltip.swift"
   "$ROOT_DIR/Sources/SleepAndLockManager.swift"
   "$ROOT_DIR/Sources/SelfTest.swift"
   "$ROOT_DIR/Sources/AppController.swift"
@@ -45,6 +47,7 @@ FRAMEWORKS=(
   -framework AppKit
   -framework AVFoundation
   -framework AVKit
+  -framework CoreAudio
   -framework CoreGraphics
   -framework CoreMedia
   -framework CoreText
@@ -83,6 +86,6 @@ cp "$ROOT_DIR/Resources/AppIcon.icns" "$DEV_APP/Contents/Resources/AppIcon.icns"
 printf "APPL????" > "$DEV_APP/Contents/PkgInfo"
 xattr -cr "$DEV_APP"
 
-echo "=== [4/4] Running 13-Stage Automated Cryptographic, Sound-Wake, Night-Brightness, Fast-Scrub & Window-Reopen Self-Test ==="
+echo "=== [4/4] Running 18-Stage Automated Verification Suite ==="
 "$DEV_APP/Contents/MacOS/MaxWatch" --selftest "$BUILD_DIR/selftest_tmp"
 echo "Build & Self-Test Complete: $DEV_APP"
